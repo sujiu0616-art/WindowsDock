@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -383,6 +384,22 @@ internal sealed class MusicIslandWindow : Window
         ApplyTheme();
         ApplyFrame();
     }
+
+    /// <summary>Dock 自己要收掉这扇窗（设置里关掉灵动岛 / Dock 退出）：唯一允许关闭的入口，见 <see cref="OnClosing"/>。</summary>
+    public void CloseForGood()
+    {
+        _closing = true;
+        Close();
+    }
+
+    // 常驻窗口不接受外部关闭（Alt+F4 / WM_CLOSE）：Dock 还握着它的引用，被关掉后每次刷新都会抛"窗口已关闭"。
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_closing) { base.OnClosing(e); return; }
+        e.Cancel = true;
+        Log.Info("MusicIsland: close request ignored (resident window)");
+    }
+    bool _closing;
 
     /// <summary>液态副本跟着胶囊走：每帧把胶囊此刻的屏幕矩形交给它重画（胶囊滑动/展开/让位都只改这个矩形）。</summary>
     void UpdateGlass()
@@ -1024,11 +1041,13 @@ internal sealed class MusicIslandWindow : Window
         _display = display;
         _topOffsetDiu = Math.Max(0, topOffsetDiu);
         _screenCovered = screenCovered;
+        // 胶囊画在舞台的顶沿还是底沿，由"贴 Dock 内侧向上展开"和"强制屏幕底部"两个标记决定。它们一变就必须
+        // 整帧重画：只挪窗口的话胶囊还留在老位置上（改灵动岛位置设置后胶囊悬在屏幕中部，直到下一次动画才归位）。
+        bool bottom = atBottom && !embedded;
+        bool layoutChanged = bottom != _standaloneBottom || (embedded && expandUp) != _embeddedExpandUp;
         _embedded = embedded;
         _embeddedExpandUp = embedded && expandUp;
         _embeddedCenterYPx = embeddedCenterYPx;
-        bool bottom = atBottom && !embedded;
-        bool bottomChanged = bottom != _standaloneBottom;
         _standaloneBottom = bottom;
         bool trackChanged = !ReferenceEquals(_track, track);
         bool artChanged = !ReferenceEquals(_art, art);
@@ -1052,7 +1071,7 @@ internal sealed class MusicIslandWindow : Window
             ApplyArtwork();
         }
         RefreshVisibility(now);
-        if (bottomChanged && _shown) ApplyFrame();
+        if (layoutChanged && _shown) ApplyFrame();
         else UpdatePlacement();
     }
 

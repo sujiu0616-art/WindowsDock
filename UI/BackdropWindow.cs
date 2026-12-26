@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -90,6 +91,9 @@ internal sealed class BackdropWindow : Window
     }
 
     public IntPtr Handle { get; private set; }
+
+    // 常驻窗口不接受外部关闭（Alt+F4 / WM_CLOSE）：Dock 主窗口是它的 owned 窗口，它一关图标层也会被连带关掉。
+    protected override void OnClosing(CancelEventArgs e) => e.Cancel = true;
 
     /// <summary>玻璃背后可能有东西在变（窗口切前台/开关/最小化/被拖动）：让液态副本马上开始跟着截。</summary>
     public void RefreshGlass() => GlassMaterial.RefreshAll();

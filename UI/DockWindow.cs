@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -441,6 +442,7 @@ internal sealed class DockWindow : Window
         Top = 0;
         Width = 200;
         Height = 100;
+        Application.Current.Exit += (_, _) => _exiting = true;   // 退出流程先于关窗触发，见 OnClosing
 
         // The dock plate lives in its own window; keep it right below us in the z-order.
         new WindowInteropHelper(this).Owner = backdrop.Handle;
@@ -906,6 +908,19 @@ internal sealed class DockWindow : Window
             Log.Error(ex, "Checking for updates on startup");
         }
     }
+
+    // 常驻窗口不接受"关闭"：Alt+F4、taskkill 发来的 WM_CLOSE 到这里一律拒绝，它只能经托盘退出 / --quit
+    // 走人（那条路是 Application.Shutdown，WPF 不理会这里的取消）。2026-12-26 的坑：主窗口成了前台被
+    // Alt+F4 关掉 —— 图标没了、它的 owner 背板还在、进程又不退（OnExplicitShutdown），屏幕上剩一条空玻璃板。
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        e.Cancel = true;
+        if (_exiting || Environment.TickCount64 - _closeIgnoredAt <= 10_000) return;   // 自己退出时的那一下不算
+        _closeIgnoredAt = Environment.TickCount64;
+        Log.Info($"Close request ignored (foreground: {WindowRules.Describe(GetForegroundWindow())})");
+    }
+    long _closeIgnoredAt;
+    bool _exiting;   // Application.Exit 已经触发：接下来的关闭是我们自己的退出流程
 
     protected override void OnClosed(EventArgs e)
     {
@@ -3247,7 +3262,7 @@ internal sealed class DockWindow : Window
         }
         if (_musicIsland is not null)
         {
-            try { _musicIsland.Close(); }
+            try { _musicIsland.CloseForGood(); }
             catch (Exception ex) { Log.Error(ex, "Closing the music island"); }
             _musicIsland = null;
         }
