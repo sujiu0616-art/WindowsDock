@@ -1,9 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
-using MacDock.Core;
-using MacDock.UI;
+using WindowsDock.Core;
+using WindowsDock.UI;
 
-namespace MacDock;
+namespace WindowsDock;
 
 internal static class Program
 {
@@ -23,8 +23,6 @@ internal static class Program
 
         // 自测与验收入口：只开启动台，不建 Dock。
         if (args.FirstOrDefault() == "--launchpad") return LaunchpadWindow.RunStandalone();
-        // Start-menu companion: create a new file without depending on Dock lifetime.
-        if (args.FirstOrDefault() == "--new-file") return NewFileWindow.RunStandalone();
         if (CommandLine.Run(args) is int code) return code;
         return RunDock();
     }
@@ -33,7 +31,7 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int RunDock()
     {
-        using var mutex = new Mutex(true, @"Local\MacDock.SingleInstance", out bool first);
+        using var mutex = new Mutex(true, @"Local\WindowsDock.SingleInstance", out bool first);
         if (!first) return 0;
         return new App().Run();
     }

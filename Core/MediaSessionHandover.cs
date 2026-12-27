@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// SMTC sessions are often torn down and recreated during a song change or a browser page switch.

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>The Recycle Bin: whether it holds anything, emptying it, and sending files to it.</summary>
 internal static class RecycleBin

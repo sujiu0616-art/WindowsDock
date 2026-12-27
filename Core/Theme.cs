@@ -1,6 +1,6 @@
 using Microsoft.Win32;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal static class Theme
 {

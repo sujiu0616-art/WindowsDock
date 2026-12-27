@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 勿扰通知的“成功发出才算已告知”状态机（纯逻辑、可单测）。

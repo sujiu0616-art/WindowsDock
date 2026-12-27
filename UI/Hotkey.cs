@@ -1,8 +1,8 @@
 using System.Windows.Input;
-using MacDock.Core;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>A system-wide shortcut such as "Ctrl+Alt+Shift+B", delivered as WM_HOTKEY to a window.</summary>
 internal sealed class Hotkey : IDisposable

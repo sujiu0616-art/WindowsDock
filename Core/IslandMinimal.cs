@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 最大化/贴靠覆盖模式下，灵动岛随顶部 Dock 收回时的“缩小到顶”退场规则（2026-12-20 用户定案）：

@@ -6,7 +6,7 @@ using System.Xml;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 系统级通知（右下角弹出并留在通知中心）。
@@ -14,14 +14,14 @@ namespace MacDock.Core;
 /// 直接在进程内调 WinRT <see cref="ToastNotificationManager"/>：不再为每条通知起一个
 /// PowerShell 子进程去加载 WPF 转 ico（起子进程容易被安全软件按行为拦截，实机多次 Win32Exception(5) 拒绝访问）。
 ///
-/// 卡片左上角的小图标来自随程序嵌入的 <c>MacDock.ToastIcon.png</c>（构建期由 MacDock.ico 预生成）：
+/// 卡片左上角的小图标来自随程序嵌入的 <c>WindowsDock.ToastIcon.png</c>（构建期由 WindowsDock.ico 预生成）：
 /// 运行时只做原字节落盘，因此连没有 WPF Application 的 <c>--toast-test</c> 命令行进程也绝不会触发 WPF 解码崩溃。
 /// 只有在极端精简系统上 WinRT 类型/投影本身不存在时，才按 5 分钟节流的频率回退一次旧的 PowerShell 通道。
 /// </summary>
 internal static class DndNotifier
 {
-    const string AppId = "MacDock.Desktop";
-    const string IconResourceName = "MacDock.ToastIcon.png";
+    const string AppId = "WindowsDock.Desktop";
+    const string IconResourceName = "WindowsDock.ToastIcon.png";
     const long PsFallbackIntervalMs = 5 * 60 * 1000;
 
     static readonly object Gate = new();

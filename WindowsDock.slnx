@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="WindowsDock.csproj" />
+  <Folder Name="/tests/">
+    <Project Path="tests/WindowsDock.Tests/WindowsDock.Tests.csproj" />
+  </Folder>
+</Solution>

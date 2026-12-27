@@ -3,10 +3,10 @@ using System.Security;
 using System.Security.Principal;
 using Microsoft.Win32;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
-/// 开机自启：HKCU Run 键（底线保障）+ 登录计划任务 <c>MacDock</c>（避免 Run 延迟 10~15 秒，登录即拉起）。
+/// 开机自启：HKCU Run 键（底线保障）+ 登录计划任务 <c>WindowsDock</c>（避免 Run 延迟 10~15 秒，登录即拉起）。
 ///
 /// 计划任务优先走进程内 Task Scheduler COM（<c>Schedule.Service</c>），避免每次启动都拉起多个
 /// <c>schtasks.exe</c> 进程被安全软件/沙箱按进程名拦截；COM 不可用时自动回退单次精简 <c>schtasks</c>。
@@ -18,13 +18,13 @@ internal static class AutoStart
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
     const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    const string AppRegKey = @"Software\MacDock";
+    const string AppRegKey = @"Software\WindowsDock";
     const string LegacyCleanupValue = "LegacyAutostartCleanupVersion";
     const int LegacyCleanupVersion = 1;
 
-    const string ValueName = "MacDock";
+    const string ValueName = "WindowsDock";
     public const string AutoStartArg = "--autostart";
-    const string TaskName = "MacDock";
+    const string TaskName = "WindowsDock";
 
     const int TaskCreateOrUpdate = 6;   // TASK_CREATE_OR_UPDATE
     const int TaskLogonInteractiveToken = 3; // TASK_LOGON_INTERACTIVE_TOKEN
@@ -64,7 +64,7 @@ internal static class AutoStart
     static bool IsOurCommand(string command) =>
         string.Equals(command, Command, StringComparison.OrdinalIgnoreCase)
         || (IsDevBuild
-            && command.Contains("MacDock", StringComparison.OrdinalIgnoreCase)
+            && command.Contains("WindowsDock", StringComparison.OrdinalIgnoreCase)
             && command.Contains(AutoStartArg, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>当前进程是不是仓库里的开发构建（app\bin\Debug|Release）。开发版自动对账不动已安装的自启。</summary>
@@ -224,7 +224,7 @@ internal static class AutoStart
     }
 
     /// <summary>
-    /// 旧 WinDock 启动项只清一次：用 HKCU\Software\MacDock 下的版本值记住，不再每次启动都去查询
+    /// 旧 WinDock 启动项只清一次：用 HKCU\Software\WindowsDock 下的版本值记住，不再每次启动都去查询
     /// 早已不存在的 WinDock 计划任务。
     /// </summary>
     static void RemoveLegacyEntriesOnce()
@@ -243,10 +243,7 @@ internal static class AutoStart
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true))
                 run?.DeleteValue("WinDock", throwOnMissingValue: false);
             using (var runOnce = Registry.CurrentUser.OpenSubKey(RunOnceKey, writable: true))
-            {
                 runOnce?.DeleteValue("WinDockRestoreTaskbar", throwOnMissingValue: false);
-                runOnce?.DeleteValue("MacDockRestoreTaskbar", throwOnMissingValue: false);
-            }
             using (var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true))
                 approved?.DeleteValue("WinDock", throwOnMissingValue: false);
 
@@ -282,7 +279,7 @@ internal static class AutoStart
         Log.Info($"Task Scheduler COM unavailable, falling back to schtasks ({comResult})");
 
         // 回退直接一次 /Create /F（幂等覆盖为相同定义），省掉先 /Query 再解析 UTF-16 XML 的两个进程与编码坑。
-        string file = Path.Combine(Path.GetTempPath(), $"macdock-task-{Environment.ProcessId}-{Guid.NewGuid():N}.xml");
+        string file = Path.Combine(Path.GetTempPath(), $"windowsdock-task-{Environment.ProcessId}-{Guid.NewGuid():N}.xml");
         try
         {
             File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
@@ -441,7 +438,7 @@ internal static class AutoStart
         return $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>Starts MacDock at sign-in, without the delay of Run entries.</Description></RegistrationInfo>
+              <RegistrationInfo><Description>Starts WindowsDock at sign-in, without the delay of Run entries.</Description></RegistrationInfo>
               <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT0S</Delay></LogonTrigger></Triggers>
               <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
               <Settings>

@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 固定项的增删改：启动台的右键「选项」和 Explorer 的「添加到拓展坞」都走这里。

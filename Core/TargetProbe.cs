@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 判断一条固定项 / 启动台条目的目标现在还存不存在（软件卸载、快捷方式残留、打包应用卸载）。

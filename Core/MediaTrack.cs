@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal enum MediaPlaybackState { Unknown, Stopped, Paused, Playing }
 

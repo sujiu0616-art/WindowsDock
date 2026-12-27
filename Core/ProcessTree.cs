@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
-using static MacDock.Interop.NativeMethods;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 进程父子关系快照（CreateToolhelp32Snapshot）。从 Dock 点启动时拿到的根进程 PID 可能因为提权/启动器包一层

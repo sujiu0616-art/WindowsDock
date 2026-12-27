@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal sealed class DockSettings
 {
@@ -38,10 +38,10 @@ internal sealed class DockSettings
     /// <summary>仅桌面常驻退场方式："slide"=滑动收回（动画期间临时置顶，收完降回普通层）；"instant"=直接隐藏（立刻降回普通层，无滑动）。</summary>
     public string DesktopExitStyle { get; set; } = "slide";
 
-    /// <summary>Start MacDock at sign-in (Run key).</summary>
+    /// <summary>Start WindowsDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
 
-    /// <summary>Background update check when MacDock starts; only reminds when a newer version exists.</summary>
+    /// <summary>Background update check when WindowsDock starts; only reminds when a newer version exists.</summary>
     public bool AutoCheckUpdates { get; set; } = true;
 
     /// <summary>
@@ -64,6 +64,15 @@ internal sealed class DockSettings
 
     /// <summary>打开启动台的按键（Windows 虚拟键码，例如 0xB3 = 键盘上的"媒体选台"；0 = 不绑定）。</summary>
     public int LaunchpadKey { get; set; } = 115;   // VK_F4
+
+    /// <summary>启动台最上方显示「建议」段（最常用的几个应用）。用户 2026-12-27：可关可开，放在设置里。</summary>
+    public bool LaunchpadSuggestions { get; set; } = true;
+
+    /// <summary>
+    /// 启动台分类分段的显示顺序（<see cref="AppCategories.Key"/> 列表）。空 = 默认顺序
+    /// （<see cref="AppCategories.DefaultOrder"/>）；缺失的分类自动补在末尾。
+    /// </summary>
+    public List<string> LaunchpadCategoryOrder { get; set; } = [];
 
     /// <summary>有 Windows SMTC 媒体会话时，在屏幕顶部显示通用的正在播放灵动岛；不针对任何播放器做深度适配。</summary>
     public bool MusicIsland { get; set; } = true;
@@ -123,6 +132,8 @@ internal sealed class DockSettings
         MagnifiedSize = Math.Clamp(Math.Round(IconSize * ratio), IconSize, Math.Round(IconSize * MaxMagnificationRatio));
         GameApps ??= [];
         GameApps = GameApps.Where(g => !string.IsNullOrWhiteSpace(g)).ToList();
+        LaunchpadCategoryOrder ??= [];
+        LaunchpadCategoryOrder = LaunchpadCategoryOrder.Where(k => !string.IsNullOrWhiteSpace(k)).ToList();
     }
 
     /// <summary>
@@ -148,6 +159,8 @@ internal sealed class DockSettings
         GameApps = new List<string>(other.GameApps ?? []);
         GameModeHotkey = other.GameModeHotkey;
         LaunchpadKey = other.LaunchpadKey;
+        LaunchpadSuggestions = other.LaunchpadSuggestions;
+        LaunchpadCategoryOrder = new List<string>(other.LaunchpadCategoryOrder ?? []);
         MusicIsland = other.MusicIsland;
         IslandPosition = other.IslandPosition;
         Language = other.Language;
@@ -174,11 +187,17 @@ internal sealed class AppOverride
     public bool? OpenAtStart { get; set; }
     public bool? RunAsAdmin { get; set; }
 
+    /// <summary>
+    /// 用户在启动台右键里手动指定的分类（<see cref="AppCategories.Key"/>）；null = 自动。
+    /// 自动分类只是"像 macOS 那样给个大概"，系统值和规则都准不了的应用由用户自己定。
+    /// </summary>
+    public string? Category { get; set; }
+
     /// <summary>什么都不设的条目没有意义，写盘前会被清掉。</summary>
     [JsonIgnore]
     public bool IsEmpty =>
         string.IsNullOrWhiteSpace(IconStyle) && string.IsNullOrWhiteSpace(IconPath)
-        && OpenAtStart is null && RunAsAdmin is null;
+        && OpenAtStart is null && RunAsAdmin is null && string.IsNullOrWhiteSpace(Category);
 }
 
 internal sealed class DockItemConfig
@@ -253,12 +272,12 @@ internal sealed class DockConfig
     static bool SameTarget(string pinned, string target) => AppTargets.Same(pinned, target);
 
     /// <summary>
-    /// 测试专用数据目录覆盖。默认是 <see cref="AppPaths.Home"/>（<c>%APPDATA%\MacDock</c> 或 <c>MACDOCK_HOME</c>）。
+    /// 测试专用数据目录覆盖。默认是 <see cref="AppPaths.Home"/>（<c>%APPDATA%\WindowsDock</c> 或 <c>WINDOWSDOCK_HOME</c>）。
     /// 正式代码不要写这个字段；测试只在 <c>[Collection("ConfigIo")]</c> 内设置并在 Dispose 还原。
     /// </summary>
     internal static string? HomeOverrideForTests;
 
-    /// <summary>数据目录：默认 <c>%APPDATA%\MacDock</c>，可用环境变量 <c>MACDOCK_HOME</c> 覆盖。</summary>
+    /// <summary>数据目录：默认 <c>%APPDATA%\WindowsDock</c>，可用环境变量 <c>WINDOWSDOCK_HOME</c> 覆盖。</summary>
     public static string Folder => HomeOverrideForTests ?? AppPaths.Home;
 
     public static string FilePath => Path.Combine(Folder, "config.json");
@@ -583,7 +602,7 @@ internal sealed class DockConfig
     }
 
     /// <summary>
-    /// 锁名带规范化数据目录的 SHA-256 前缀：不同 MACDOCK_HOME 互不阻塞；
+    /// 锁名带规范化数据目录的 SHA-256 前缀：不同 WINDOWSDOCK_HOME 互不阻塞；
     /// 同一数据目录的 Dock、--launchpad、--add-to-dock、--set-autostart 共享同一把锁。
     /// 不能用 string.GetHashCode()（.NET 每进程随机种子，跨进程不一致）。
     /// </summary>
@@ -591,7 +610,7 @@ internal sealed class DockConfig
     {
         string normalized = Path.GetFullPath(Folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return @"Local\MacDock.ConfigLock." + Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+        return @"Local\WindowsDock.ConfigLock." + Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
     }
 
     static Mutex? AcquireConfigLockQuietly(TimeSpan timeout)

@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 读"玻璃底下那块屏幕"的像素，交给 <see cref="GlassMaterial"/>（液态玻璃副本的原始画面，也是背后动没动的探测）。

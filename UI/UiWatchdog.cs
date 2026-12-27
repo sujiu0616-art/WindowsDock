@@ -1,7 +1,7 @@
 using System.Windows.Threading;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// UI 线程卡顿探针：后台线程每 200ms 问一次 UI 线程"你还在吗"。
@@ -50,7 +50,7 @@ internal static class UiWatchdog
         })
         {
             IsBackground = true,
-            Name = "MacDock ui watchdog",
+            Name = "WindowsDock ui watchdog",
         };
         _thread.Start();
     }

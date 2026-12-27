@@ -1,142 +1,197 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Shapes;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using System.Windows.Media.Imaging;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
-/// macOS 的启动台：当前显示器的工作区整块盖上玻璃，开始菜单里的应用铺成 7 × 4 的图标栅格，
-/// 顶部是搜索框（认得拼音首字母：「wx」找得到「微信」），底部页码点，方向键 / 滚轮翻页，
-/// 回车启动，Esc 或点空白处关闭。
+/// 启动台 = 对齐 macOS 26/27 的「应用」面板（Spotlight 的 Apps 视图取代了经典启动台）：
+/// 一块悬浮在桌面上的近正方形圆角玻璃，桌面、Dock、任务栏都不压暗。顶栏左侧是搜索框（认拼音首字母：
+/// 「wx」找得到「微信」）；下面**按分类分段**：最上方是固定的「建议」段（最常用，可在设置里关掉），
+/// 其后每个分类一段，分类先后由设置里的顺序决定（默认 社交 → 信息与阅读 → 效率与财务 → 创意 → 开发工具 →
+/// 娱乐 → 游戏 → 实用工具 → 其他）；每段内常用的应用排在前面 ——
+/// 一行小标题 + 右侧「显示全部」+ 一行 <see cref="AppsPanelLayout.Columns"/>（随屏幕宽度 5–8）个图标 + 一条分隔线，
+/// 连续滚动。回车启动，Esc、再按一次热键或点面板外面关闭。
 ///
-/// 图标、文字和搜索框画在一个透明的分层窗口里（半透明的图标和文字只有分层窗口画得了），
-/// 磨砂背景在它下面单独一个窗口（<see cref="LaunchpadGlass"/>）：打开前抓一帧屏幕模糊成壁纸，
-/// 上面盖一层 <see cref="GlassStyle"/> 的启动台着色。
+/// 整个面板画在一扇透明的分层窗口里：打开前抓一帧面板那块屏幕、模糊成玻璃底（<see cref="ScreenFrost"/>），
+/// 上面盖一层 <see cref="GlassStyle.AppsPanelTint"/>，再往上是内容。窗口矩形就是面板的矩形，
+/// 四个圆角外是透明像素，系统会直接把那里的点击透给下面的窗口。
+/// 投影单独放一扇对鼠标透明的窗口（<see cref="ShadowWindow"/>），所以点在投影带上也等于点在桌面上。
+/// 尺寸全部来自 <see cref="AppsPanelLayout"/>（按面板宽度 W 换算，比例取自用户给的参考截图）。
+///
+/// 不做开合动画（用户要求"不要动画"；原启动台的卡顿来自整屏分层窗每帧重栅格化）。
 /// </summary>
 internal sealed class LaunchpadWindow : Window
 {
-    // 尺寸都是 DIU：150% 缩放下 1 DIU = 1.5 物理像素，所以 84 DIU 的图标 = 126 物理像素
-    // macOS 的启动台在 1707 DIU 宽的屏上大约是 7 列 × 4 行铺满 80% 宽：格子 200、图标 120。
     static readonly long _startedAt = Environment.TickCount64;   // 进程启动（类初始化）时刻，用于量"多久看到窗口"
-    const double CellWidth = 200;
-    const double CellHeight = 190;
-    const double IconSize = 96;   // 用户要求缩小：120 -> 96（格子不变，图标小一圈、留白更多）
-    const double SearchWidth = 380;
-    const double SearchHeight = 38;
 
-    // 只做淡入淡出：缩放整屏可视树会每帧重新栅格化（2560×1600），这是之前"不丝滑"的根因
-    // 用 readonly 而不是 const：const 会被编译器折叠，AnimateIn/AnimateOut 里的动画分支
-    // 就永远编译不到，白吃两条 CS0162 警告（2026-11-29 审计）。
-    static readonly int EntranceMs = 0;     // 0 = 不做动画，直接出现（用户要求"不要动画"）
-    static readonly int ExitMs = 0;         // 0 = 直接消失
-
-
+    /// <summary>
+    /// 滚轮平滑的时间常数（秒）：每帧把「当前偏移」按 (1 − e^(−dt/τ)) 追向累积目标（指数平滑）。
+    /// 用户 2026-12-28："滚动很不丝滑优雅"——固定时长的 ease-out 每来一格就重启一次会顿，改成逐帧指数逼近后
+    /// 持续滚动速度自然衔接，停下时收尾柔和，不会突然刹住。
+    /// </summary>
+    const double ScrollTauSeconds = 0.045;
+    /// <summary>滚轮一格（Delta 120）滚过的距离（DIU）。</summary>
+    const double WheelStep = 60;
     static readonly FontFamily Font = Typo.Ui;
-    static readonly FontFamily IconFont = Typo.Icons;
 
     static readonly Brush DarkText = Frozen(0xF5, 0xF5, 0xF7);
     static readonly Brush LightText = Frozen(0x1D, 0x1D, 0x1F);
     static readonly Brush DarkSubtle = Frozen(0xAD, 0xAD, 0xB4);
-    static readonly Brush LightSubtle = Frozen(0x5C, 0x5C, 0x60);
+    static readonly Brush LightSubtle = Frozen(0x6E, 0x6E, 0x73);
     static readonly Brush DarkHover = Frozen(0xFF, 0xFF, 0xFF, 0x0F);
     static readonly Brush LightHover = Frozen(0x00, 0x00, 0x00, 0x16);
     static readonly Brush DarkSelected = Frozen(0xFF, 0xFF, 0xFF, 0x1C);
     static readonly Brush LightSelected = Frozen(0x00, 0x00, 0x00, 0x24);
     static readonly Brush DarkOutline = Frozen(0xFF, 0xFF, 0xFF, 0x24);
     static readonly Brush LightOutline = Frozen(0x00, 0x00, 0x00, 0x1F);
-    static readonly Brush DarkDotOn = Frozen(0xFF, 0xFF, 0xFF, 0xE6);
-    static readonly Brush DarkDotOff = Frozen(0xFF, 0xFF, 0xFF, 0x4D);
-    static readonly Brush LightDotOn = Frozen(0x00, 0x00, 0x00, 0xC8);
-    static readonly Brush LightDotOff = Frozen(0x00, 0x00, 0x00, 0x61);
-    static readonly Brush DarkField = Frozen(0xFF, 0xFF, 0xFF, 0x1F);
-    static readonly Brush DarkFieldBorder = Frozen(0xFF, 0xFF, 0xFF, 0x38);
-    static readonly Brush LightField = Frozen(0xFF, 0xFF, 0xFF, 0xB8);   // 浅色下：白 72%，压在亮底上也能看清
-    static readonly Brush LightFieldBorder = Frozen(0x00, 0x00, 0x00, 0x1F);
+    static readonly Brush DarkDivider = MakeDivider(0xFF, 0xFF, 0xFF, 0x1F);
+    static readonly Brush LightDivider = MakeDivider(0x00, 0x00, 0x00, 0x14);
+
+    /// <summary>分隔线：中间实、两端渐隐到透明（用户 2026-12-27："启动台内的横线两边渐变的"）。</summary>
+    static Brush MakeDivider(byte r, byte g, byte b, byte a)
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0, r, g, b), 0),
+                new GradientStop(Color.FromArgb(a, r, g, b), 0.12),
+                new GradientStop(Color.FromArgb(a, r, g, b), 0.88),
+                new GradientStop(Color.FromArgb(0, r, g, b), 1),
+            },
+        };
+        brush.Freeze();
+        return brush;
+    }
+    static readonly Brush DarkRim = Frozen(0xFF, 0xFF, 0xFF, 0x38);
+    static readonly Brush LightRim = Frozen(0x00, 0x00, 0x00, 0x1F);
+    static readonly Brush DarkThumb = Frozen(0xFF, 0xFF, 0xFF, 0x59);
+    static readonly Brush LightThumb = Frozen(0x00, 0x00, 0x00, 0x52);
+    // 搜索框的底和描边。要一眼看出是个框：底比面板亮一截（深色 10% 白再压一层黑，浅色近白），描边 1px 实线。
+    // 第一版底色只有 8% 白、描边 20%，在深色玻璃上根本看不出来，用户看到的就是"一条线"。
+    static readonly Brush DarkSearchField = Frozen(0x2A, 0x2B, 0x31);
+    static readonly Brush LightSearchField = Frozen(0xFF, 0xFF, 0xFF);
+    static readonly Brush DarkSearchBorder = Frozen(0x59, 0x5A, 0x62);
+    static readonly Brush LightSearchBorder = Frozen(0xB8, 0xB9, 0xC2);
+    // 格子底色：透明但非 null，空白处才接得住鼠标（滚轮 / 悬停都靠它）
+    static readonly Brush PassThrough = Frozen(0, 0, 0, 1);
 
     static LaunchpadWindow? _open;
+    /// <summary>最近一次"点外面关掉"的时刻（TickCount64）：Dock 启动台按钮在鼠标松开时据此防止立刻又打开。</summary>
+    static long _outsideDismissAt;
 
-    /// <summary>True while the launchpad covers the screen: the dock hides itself, as on macOS.</summary>
+    /// <summary>面板打开 / 关闭时通知 Dock（见 DockWindow.OnLaunchpadOpenChanged）。</summary>
     public static event Action<bool>? OpenChanged;
 
-    readonly LaunchpadGlass _glass = new();
+    readonly ShadowWindow _shadow;
     readonly Display _display;
-    readonly double _fit;                       // 小屏幕 / 高缩放下把整组内容等比缩小
-    readonly Grid _root = new();
-    readonly Grid _grid = new();                // 7 × 4 图标栅格
-    readonly StackPanel _dots = new();
+    readonly AppsPanelLayout _layout;
+    readonly Image _frost = new() { Stretch = Stretch.Fill, IsHitTestVisible = false };
     readonly TextBox _search;
-    readonly SquircleSurface _searchBox;
     readonly TextBlock _placeholder;
     readonly TextBlock _message;
-    readonly ScaleTransform _entrance = new(1, 1);   // 保持 1：不做整屏缩放动画
+    readonly AppList _list;
+    readonly SquircleSurface _thumb;
+    readonly Grid _listHost = new();
     readonly CancellationTokenSource _cancel = new();
-    readonly List<TileView> _tiles = [];
-    readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _dotOn, _dotOff;
+    readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _divider;
+    readonly Dictionary<LaunchpadEntry, List<TileView>> _tilesByEntry = new();
+    // 启动台设置（设置窗口里可改；每次打开窗口时读一次）
+    readonly bool _showSuggestions;
+    readonly List<AppCategory> _categoryOrder;
+    /// <summary>常用排序：键 → 名次（<see cref="LaunchStats.Top"/> 的顺序，越小越常用；没记录的不在表里）。</summary>
+    readonly Dictionary<string, int> _usageRank = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>建议段最多放几个（一行，比分类段多一个；2026-12-28 用户"多加一个"）。</summary>
+    int SuggestionCount => _layout.SuggestionColumns;
+
+    /// <summary>一段：一个分类（或建议）里这次要显示的那几个应用。</summary>
+    sealed record Section(AppCategory? Category, string Title, List<LaunchpadEntry> Entries)
+    {
+        /// <summary>这一段是全展开（多行）还是只放一行。</summary>
+        public bool Expanded { get; set; }
+
+        /// <summary>轻量段（「建议」）：只把图标/行高/字号缩一档，列数和列位与下方分类严格一致（评审：列不能错开）。</summary>
+        public bool Compact { get; init; }
+    }
 
     List<LaunchpadEntry> _all = [];
+    List<Section> _sections = [];
+    /// <summary>当前所有显示着的格子，按显示顺序排（键盘选择按它走）。</summary>
     List<LaunchpadEntry> _results = [];
-    int _selected;      // 在 _results 里的序号
-    int _page;          // 当前页
-    int _hoverSlot = -1;
-    int _wheel;
-    int _dotCount = -1;
-    IntPtr _hwnd;
+    int _selected = -1;        // 在 _results 里的序号；-1 = 没选中（打开时不该有一格自己亮着）
+    int _hovered = -1;
+    /// <summary>展开着的分类（各段的「显示全部 / 收起」改这一份；空 = 每类一行）。</summary>
+    readonly HashSet<AppCategory> _expandedCategories = [];
+    ScrollViewer? _scroll;
+    // 平滑滚动：滚轮/键盘/自动滚进视野都走这里。目标累积，动画只把「当前真实偏移」追向目标。
+    double _scrollTarget;
+    long _scrollLastTick;
+    bool _scrollAnimating;
+    PopMenu? _menu;
+    bool _dialogOpen;          // 选图标的文件对话框开着：焦点在它那里，不算"点到了外面"
     bool _scanning = true;
     bool _shown;
-    DateTime _openedAt;   // 点空白关闭的宽限期起点（见 backdrop 的点击处理）
     bool _closing;
-    readonly long _openStartTick = Environment.TickCount64;   // 构造/点击时刻，量启动台多久出来
+    IntPtr _hwnd;
+    OutsideClickWatcher? _outsideWatch;
+    readonly long _openStartTick = Environment.TickCount64;   // 构造 / 点击时刻，量面板多久出来
 
-    // 退场动画的兜底：动画 Completed 有可能不触发（窗口被遮挡、渲染时钟停了），
-    // 那时 _closing 会永远为 true，之后再按 Esc 就被 "if (_closing) return" 挡住 —— 只能重启。
     readonly System.Windows.Threading.DispatcherTimer _closeWatchdog = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
     LaunchpadWindow()
     {
-        // 配色跟系统主题走（macOS 的启动台也是）：深色=暗玻璃+白字，浅色=白玻璃+深字。
-        // 之前按壁纸亮度翻配色，但玻璃遮罩仍按主题算，结果深色下出现"深字压深底"。
+        // 配色跟系统主题走（macOS 的面板也是）：深色 = 暗玻璃 + 白字，浅色 = 白玻璃 + 深字。
         bool dark = Theme.IsDark && !Environment.GetCommandLineArgs().Contains("--light");
         _text = dark ? DarkText : LightText;
         _subtle = dark ? DarkSubtle : LightSubtle;
         _tileHover = dark ? DarkHover : LightHover;
         _tileSelected = dark ? DarkSelected : LightSelected;
         _tileOutline = dark ? DarkOutline : LightOutline;
-        _dotOn = dark ? DarkDotOn : LightDotOn;
-        _dotOff = dark ? DarkDotOff : LightDotOff;
+        _divider = dark ? DarkDivider : LightDivider;
+        var thumb = dark ? DarkThumb : LightThumb;
 
-        // 启动台开在指针所在的那块屏上（mac 也是如此），没有指针就开在主屏。
+        // 启动台设置：建议段开关、分类顺序（设置窗口里改，下次打开生效）；常用排序分算一次（含运行中兜底）
+        var launchpadSettings = DockConfig.LoadOrCreate().Settings;
+        _showSuggestions = launchpadSettings.LaunchpadSuggestions;
+        _categoryOrder = AppCategories.Order(launchpadSettings.LaunchpadCategoryOrder);
+        int usageRank = 0;
+        foreach (string key in LaunchStats.Top(256, LaunchStats.RunningApps())) _usageRank[key] = usageRank++;
+
+        // 面板开在指针所在的那块屏上（mac 也是如此），没有指针就开在主屏；尺寸按那块屏的工作区算。
         _display = GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
-        double workWidth = _display.Work.Width / _display.Scale, workHeight = _display.Work.Height / _display.Scale;
-        // 0.84：整块栅格再收一档（图标、行距、标签一起小），留白多一点，
-        // 接近 macOS Launchpad 那种"疏"的感觉。
-        const double RestScale = 0.84;
-        _fit = RestScale * Math.Min(1, Math.Min(
-            (workWidth - 96) / (LaunchpadModel.Columns * CellWidth),
-            (workHeight - 220) / (LaunchpadModel.Rows * CellHeight)));
+        _layout = AppsPanelLayout.ForWorkArea(_display.Work.Width / _display.Scale, _display.Work.Height / _display.Scale,
+            _display.Bounds.Width / _display.Scale);
+        _shadow = new ShadowWindow(_layout, dark ? 0.34 : 0.17);
 
         Typo.Crisp(this);
-        Title = "MacDock Launchpad";
+        Title = "WindowsDock Launchpad";
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;                 // 半透明的图标、文字、搜索框
-        Background = Brushes.Transparent;
+        AllowsTransparency = true;                 // 半透明的图标、文字、玻璃
+        Background = null;                         // 圆角外是透明像素：点击直接透给下面的窗口
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Topmost = true;
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = -32000;                             // 先躲在屏幕外，定位在 SourceInitialized 里做
         Top = -32000;
-        Width = Math.Max(1, workWidth);
-        Height = Math.Max(1, workHeight);
+        Width = _layout.Width;
+        Height = _layout.Height;
 
+        // ── 顶栏：左边搜索框（占位文字就是标题"应用"），右边留空 ──
         _search = new TextBox
         {
             Background = Brushes.Transparent,
@@ -145,7 +200,7 @@ internal sealed class LaunchpadWindow : Window
             CaretBrush = _text,
             SelectionBrush = _tileSelected,
             FontFamily = Font,
-            FontSize = 14,
+            FontSize = _layout.SearchTextSize,
             Padding = new Thickness(0),
             MaxLength = 40,
             VerticalAlignment = VerticalAlignment.Center,
@@ -156,110 +211,172 @@ internal sealed class LaunchpadWindow : Window
 
         _placeholder = new TextBlock
         {
-            Text = Loc.T("Search"),
+            Text = Loc.T("Apps"),
             Foreground = _subtle,
             FontFamily = Font,
-            FontSize = 14,
-            Margin = new Thickness(3, 0, 0, 0), // 让开光标，否则插在第一笔上
+            FontSize = _layout.SearchTextSize,
+            Margin = new Thickness(2, 0, 0, 0), // 让开光标，否则插在第一笔上
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
         };
 
-        var glyph = new TextBlock
+        var searchGlyph = new TextBlock
         {
             Text = "\uE721", // Segoe Fluent Icons: 放大镜
-            FontFamily = IconFont,
-            FontSize = 12,
+            FontFamily = Typo.Icons,
+            FontSize = _layout.SearchIconSize,
             Foreground = _subtle,
-            Margin = new Thickness(0, 0, 7, 0),
+            Margin = new Thickness(0, 0, _layout.SearchTextSize * 0.5, 0),
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
         };
 
+        // 搜索框是一个**真正的框**（圆角底 + 细描边），不是标题下的一条线（用户 2026-12-27："搜索框不能缺"）
         var field = new Grid();
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(glyph, 0);
-        Grid.SetColumn(_search, 1);
+        Grid.SetColumn(searchGlyph, 0);
         Grid.SetColumn(_placeholder, 1);
-        field.Children.Add(glyph);
+        Grid.SetColumn(_search, 1);
+        field.Children.Add(searchGlyph);
         field.Children.Add(_placeholder);
         field.Children.Add(_search); // 放在占位文字上面，才点得到、输得进
 
-        _searchBox = new SquircleSurface
+        var searchBox = new SquircleSurface
         {
-            Width = SearchWidth,
-            Height = SearchHeight,
-            Radius = SearchHeight / 2,
-            Background = dark ? DarkField : LightField,
-            BorderBrush = dark ? DarkFieldBorder : LightFieldBorder,
+            Height = _layout.SearchHeight,
+            Radius = _layout.SearchHeight / 2,
+            Background = dark ? DarkSearchField : LightSearchField,
+            BorderBrush = dark ? DarkSearchBorder : LightSearchBorder,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(13, 0, 13, 0),
+            Padding = new Thickness(_layout.SearchHeight * 0.42, 0, _layout.SearchHeight * 0.42, 0),
             Child = field,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 36, 0, 22),
+            VerticalAlignment = VerticalAlignment.Center,
         };
+
+        // 行 0 的高度已经含上下留白（HeaderHeight = pad + SearchHeight + pad），这里不能再加 HeaderPad 上边距：
+        // 之前重复加了一次，搜索框被往下顶 HeaderPad，底边正好压在下一行的分隔线上（用户："和搜索框重合了"）。
+        // 左右用 ContentInset（首/末图标外沿），搜索框两端与分类标题、「显示全部」对齐（评审第 3 条）。
+        // 用户 2026-12-28：搜索框**外面**左侧放 WindowsDock 自己的线稿轮廓（无底板）；右侧不再放按钮（展开全部已删）。
+        var header = new Grid { Height = _layout.HeaderHeight };
+        searchBox.Margin = new Thickness(_layout.ContentInset, 0, _layout.ContentInset, 0);
+        header.Children.Add(searchBox);
+
+        double brandSize = _layout.SearchHeight * 1.05;
+        if (LoadBrandGlyph(dark) is { } brand)
+        {
+            // 视觉居中在「面板左边 → 搜索框左边」这块留白里：几何中点再往左让一点，
+            // 因为面板最左上角是圆角（curved 掉的那块空着），严格取中点看起来会偏右/偏挤。
+            double brandLeft = Math.Max(0, (_layout.ContentInset - brandSize) / 2 - _layout.Radius * 0.12);
+            var brandImage = new Image
+            {
+                Source = brand,
+                Width = brandSize,
+                Height = brandSize,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(brandLeft, 0, 0, 0),
+                IsHitTestVisible = false,
+            };
+            RenderOptions.SetBitmapScalingMode(brandImage, BitmapScalingMode.HighQuality);
+            AutomationProperties.SetName(brandImage, AppInfo.Name);
+            header.Children.Add(brandImage);
+        }
+
+        // ── 列表：按分类分段，只把看得见的那几段放进可视树（虚拟化）──
+        // ItemsControl 默认模板里没有 ScrollViewer：要滚动必须自己把它包进一个 ScrollViewer，
+        // 并用 VirtualizingStackPanel 当 ItemsPanel（否则所有段一次性全实例化）。
+        // 2026-12-27 重写时漏了这两行，结果面板完全滚不动。
+        _list = new AppList
+        {
+            Width = _layout.Columns * _layout.ColumnPitch,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            // 网格居中（列距撑满窗口宽，两边留白对称 —— 用户 2026-12-27："图标居中 别靠左"）
+            Margin = new Thickness(_layout.GridInset, 0, 0, 0),
+            Focusable = false,
+            ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel))),
+        };
+        ScrollViewer.SetCanContentScroll(_list, true);
+        VirtualizingPanel.SetVirtualizationMode(_list, VirtualizationMode.Standard);
+        VirtualizingPanel.SetScrollUnit(_list, ScrollUnit.Pixel);
 
         _message = new TextBlock
         {
             Text = Loc.T("Loading…"),
             Foreground = _subtle,
             FontFamily = Font,
-            FontSize = 14,
+            FontSize = _layout.TextSize,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
         };
 
-        _dots.Orientation = Orientation.Horizontal;
-        _dots.HorizontalAlignment = HorizontalAlignment.Center;
-        _dots.Margin = new Thickness(0, 14, 0, 40);
-
-        for (int i = 0; i < LaunchpadModel.Columns; i++) _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CellWidth) });
-        for (int i = 0; i < LaunchpadModel.Rows; i++) _grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CellHeight) });
-        _grid.HorizontalAlignment = HorizontalAlignment.Center;
-        _grid.VerticalAlignment = VerticalAlignment.Center;
-        _grid.ClipToBounds = false;   // 名字第二行要能画出来，不能被格子裁掉
-
-        _root.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-        _root.Opacity = 0;
-        void OnBlankPressed()
+        // 右侧细滚动条（只指示，不拖动）
+        _thumb = new SquircleSurface
         {
-            // 从 Dock 图标点开时，这次点击的落点会落到刚出现的启动台上：宽限期内不当作"点空白"。
-            if ((DateTime.UtcNow - _openedAt).TotalMilliseconds < 400) return;
-            Close();
-        }
-        // 铺满的空白底板：点它就是"点空白处"，格子与搜索框在它上面，点击根本到不了这里。
-        var backdrop = new Border { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
-        backdrop.MouseLeftButtonDown += (_, args) => { args.Handled = true; OnBlankPressed(); };
-        Grid.SetRowSpan(backdrop, 3);
-        _root.Children.Add(backdrop);
-        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                     // 搜索框
-        _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 图标栅格
-        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                     // 页码点
-        Grid.SetRow(_searchBox, 0);
-        Grid.SetRow(_grid, 1);
-        Grid.SetRow(_message, 1);
-        Grid.SetRow(_dots, 2);
-        _root.Children.Add(_searchBox);
-        _root.Children.Add(_grid);
-        _root.Children.Add(_message);
-        _root.Children.Add(_dots);
-        // 缩放围绕中心：进入动画 0.9 → 1.0，小屏幕的等比缩小也在这里
-        // Win+D / 显示桌面 会把启动台也最小化：macOS 这种情况下就是直接关掉。
+            Width = 6,
+            Radius = 3,
+            Background = thumb,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 0, 6, 0),
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+        };
+
+        // 列表的滚动容器：系统滚动条藏掉（用上面那条细的），只响应程序设置的偏移
+        var scroller = new ScrollViewer
+        {
+            Content = _list,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            Focusable = false,
+            Padding = new Thickness(0, _layout.ListTopPad, 0, 0),
+        };
+        _listHost.Children.Add(scroller);
+        _listHost.Children.Add(_message);
+        _listHost.Children.Add(_thumb);
+
+        // 顶栏下的分隔线（搜索框在自己的留白里，线在留白之下）
+        var headerLine = new Border { Height = 1, Background = _divider, Margin = new Thickness(_layout.ContentInset, 0, _layout.ContentInset, 0) };
+
+        var content = new Grid();
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(_layout.HeaderHeight) });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(header, 0);
+        Grid.SetRow(headerLine, 1);
+        Grid.SetRow(_listHost, 2);
+        content.Children.Add(header);
+        content.Children.Add(headerLine);
+        content.Children.Add(_listHost);
+
+        // ── 面板本体：磨砂底 + 着色 + 内容，整块裁成连续圆角；描边最后画 ──
+        // 着色层有真实的画刷，所以面板里的空白处都接得住鼠标；四角之外没有像素，点击自然透下去。
+        var panel = new Grid
+        {
+            Width = _layout.Width,
+            Height = _layout.Height,
+            Clip = Squircle.Create(new Rect(0, 0, _layout.Width, _layout.Height), _layout.Radius),
+        };
+        panel.Children.Add(_frost);
+        panel.Children.Add(new Border { Background = Frozen(GlassStyle.AppsPanelTint(dark)) });
+        panel.Children.Add(content);
+        panel.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = Squircle.Create(new Rect(0.5, 0.5, _layout.Width - 1, _layout.Height - 1), _layout.Radius - 0.5),
+            Stroke = dark ? DarkRim : LightRim,
+            StrokeThickness = 1,
+            IsHitTestVisible = false,
+        });
+        Content = panel;
+
+        // Win+D / 显示桌面 会把面板也最小化：macOS 这种情况下就是直接关掉。
         StateChanged += (_, _) =>
         {
             if (WindowState == WindowState.Minimized) Close();
         };
-
-        _root.RenderTransformOrigin = new Point(0.5, 0.5);
-        _root.RenderTransform = new TransformGroup { Children = { new ScaleTransform(_fit, _fit), _entrance } };
-        // 缩放后的 _root 只覆盖屏幕中间 (fit) 那一块：外圈留白也必须能接住"点空白处"，
-        // 否则点屏幕边缘的空白不会关闭启动台（用户报"有时候单击空白处退不出去"）。
-        var shell = new Grid { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
-        shell.MouseLeftButtonDown += (_, args) => { args.Handled = true; OnBlankPressed(); };
-        shell.Children.Add(_root);
-        Content = shell;
 
         _closeWatchdog.Tick += (_, _) =>
         {
@@ -269,13 +386,27 @@ internal sealed class LaunchpadWindow : Window
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place);
     }
 
-    /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个。</summary>
+    // ───────────────────────── 打开 / 关闭 ─────────────────────────
+
     /// <summary>启动台当前是否开着（F4 用来做开关）。</summary>
     public static bool IsOpen => _open is not null;
 
     /// <summary>关掉当前打开的启动台（没有就什么也不做）。</summary>
     public static void CloseIfOpen() => _open?.Close();
 
+    /// <summary>
+    /// 刚才是被"点外面"关掉的吗（600ms 内）？Dock 的启动台按钮在鼠标松开时调：
+    /// 按下那一下已经被全局鼠标钩子把启动台关了，松开时不能再 Open() 回来（否则点按钮关不掉）。
+    /// </summary>
+    public static bool ConsumeOutsideDismiss()
+    {
+        long at = Interlocked.Read(ref _outsideDismissAt);
+        if (at == 0 || Environment.TickCount64 - at > 600) return false;
+        Interlocked.Exchange(ref _outsideDismissAt, 0);
+        return true;
+    }
+
+    /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个。</summary>
     public static LaunchpadWindow Open()
     {
         if (_open is { } existing)
@@ -301,8 +432,11 @@ internal sealed class LaunchpadWindow : Window
     /// </summary>
     public static int RunStandalone()
     {
-        using var mutex = new Mutex(true, @"Local\MacDock.Launchpad", out bool first);
+        using var mutex = new Mutex(true, @"Local\WindowsDock.Launchpad", out bool first);
         if (!first) return 0;
+        // WPF 初始化前显式声明 PerMonitorV2：独立进程里 manifest 的 DPI 声明有时没生效，
+        // Displays 会读到 96 DPI 的虚拟化工作区，面板比主进程小一半（交接书 §4.4）。已声明过时这次调用返回 false，无害。
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         return new LaunchpadApp().Run();
     }
 
@@ -315,45 +449,44 @@ internal sealed class LaunchpadWindow : Window
         // 只设 TOOLWINDOW（不进 Alt+Tab / 任务栏），不要 NOACTIVATE：启动台要拿键盘。
         long ex = (long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE);
         SetWindowLongPtr(_hwnd, GWL_EXSTYLE, (IntPtr)((ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW));
-        // 挂在玻璃窗口下面：玻璃永远在内容之下，两个窗口一起进任务栏的同一个 z 序位置。
-        new WindowInteropHelper(this).Owner = _glass.Handle;
+        // 挂在投影窗口下面：投影永远在面板之下，两个窗口一起进任务栏的同一个 z 序位置。
+        if (_shadow.Handle != IntPtr.Zero) new WindowInteropHelper(this).Owner = _shadow.Handle;
         Place();
     }
 
-    /// <summary>铺满整块屏幕（含 Dock 那条带），尺寸用物理像素给，免得跟着启动时的 DPI 走偏。</summary>
-    RECT ScreenRect()
+    /// <summary>面板在屏幕上的矩形（物理像素）：在指针那块屏的工作区里水平、垂直都居中。</summary>
+    RECT PanelRect()
     {
-        var bounds = _display.Bounds;
-        // 全屏：从屏幕最顶到最底。Dock 在启动台打开时本来就收起（_launchpadOpen），
-        // 不需要为它让位 —— 之前让开半截反而把 Dock 图标切在中间。
+        double scale = _display.Scale;
+        var work = _display.Work;
+        var (x, y) = _layout.Place(work.Left / scale, work.Top / scale, work.Width / scale, work.Height / scale);
+        int left = (int)Math.Round(x * scale), top = (int)Math.Round(y * scale);
         return new RECT
         {
-            Left = bounds.Left,
-            Top = bounds.Top,
-            Right = bounds.Right,
-            Bottom = bounds.Bottom,
+            Left = left,
+            Top = top,
+            Right = left + (int)Math.Round(_layout.Width * scale),
+            Bottom = top + (int)Math.Round(_layout.Height * scale),
         };
     }
 
     void Place()
     {
         if (_hwnd == IntPtr.Zero) return;
-        // 铺满整块屏（ScreenRect 取显示器全边界），Dock 那条带也要盖住，
-        // 否则启动台底下会露出一条没模糊的桌面。
-        var rect = ScreenRect();
-        SetWindowPos(_hwnd, HWND_TOPMOST, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE);
+        // 尺寸用物理像素给，免得跟着启动时的 DPI 走偏。
+        var rect = PanelRect();
+        _shadow.Place(rect, AppsPanelLayout.ShadowMargin * _display.Scale);
+        SetWindowPos(_hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE);
     }
 
     /// <summary>
-    /// 把玻璃和内容两扇窗都钉回置顶带最上面：启动台只靠这一下固定在最上层，
+    /// 把投影和面板都钉回置顶带最上面：启动台只靠这一下固定在最上层，
     /// 不改 Dock 的置顶状态（Dock 留在下面、不隐藏）。
     /// </summary>
     void PinTopmost()
     {
         if (_hwnd == IntPtr.Zero) return;
-        Place();
-        if (_glass.Handle != IntPtr.Zero)
-            SetWindowPos(_glass.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        _shadow.PinTopmost();
         SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
@@ -362,8 +495,82 @@ internal sealed class LaunchpadWindow : Window
         base.OnContentRendered(e);
         _shown = true;
         PinTopmost();
-        AnimateIn();
+        // 点面板外任意位置都关：失焦管不到不抢焦点的窗口（Dock 板、透明投影层），再挂一个全局鼠标钩子兜底
+        if (_hwnd != IntPtr.Zero) _outsideWatch ??= new OutsideClickWatcher(_hwnd, OnOutsideClick);
+        // 滚动容器是我们在构造函数里建的那个 ScrollViewer（列表的父级），直接找它
+        _scroll = _listHost.Children.OfType<ScrollViewer>().FirstOrDefault();
+        if (_scroll is not null) _scroll.ScrollChanged += (_, _) => UpdateThumb();
+        _listHost.SizeChanged += (_, _) => UpdateThumb();
+        _listHost.SizeChanged += (_, _) => UpdateListFade();
+        _list.SizeChanged += (_, _) => UpdateThumb();
+        // 滚动范围要等各段都量过一遍才对：再排一拍
+        Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.ContextIdle);
+        UpdateThumb();
+        UpdateListFade();
         FocusSearch();
+    }
+
+    /// <summary>
+    /// 列表底部渐隐（评审第 7 条）：OpacityMask 把滚动内容在底边约 1.15I 内淡出，提示还能往下滚
+    /// （用户 2026-12-28："可以加大一点程度"，原 0.7I）。
+    /// 只蒙滚动内容（不盖右侧滚动条 thumb）；不用色块遮罩（玻璃半透明，色块会像贴上去）。
+    /// </summary>
+    void UpdateListFade()
+    {
+        if (_scroll is null) return;
+        double height = _listHost.ActualHeight;
+        double fade = Math.Min(AppsPanelLayout.ListFadeRatio * _layout.Icon, height * 0.35);
+        if (height <= 1 || fade <= 1)
+        {
+            _scroll.OpacityMask = null;
+            return;
+        }
+        double edge = 1 - fade / height;
+        var mask = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+            GradientStops =
+            {
+                new GradientStop(Colors.White, 0),
+                new GradientStop(Colors.White, edge),
+                new GradientStop(Color.FromArgb(0, 255, 255, 255), 1),
+            },
+        };
+        mask.Freeze();
+        _scroll.OpacityMask = mask;
+    }
+
+    static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer found) return found;
+            if (FindScrollViewer(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    /// <summary>面板矩形外按下了鼠标（全局钩子回调，在 UI 线程）：标记后异步关闭。</summary>
+    void OnOutsideClick()
+    {
+        if (_closing || _menu is not null || _dialogOpen) return;
+        Interlocked.Exchange(ref _outsideDismissAt, Environment.TickCount64);
+        // 不在钩子回调里直接关（释放窗口/菜单会阻塞输入链），排到 Dispatcher
+        Dispatcher.BeginInvoke(new Action(Close), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>
+    /// 焦点被别的程序拿走 = 点到了面板外面，关掉（macOS 也是点外面就收）。
+    /// 弹出菜单、选图标的文件对话框开着的时候焦点本来就在它们那里，不算。
+    /// </summary>
+    protected override void OnDeactivated(EventArgs e)
+    {
+        base.OnDeactivated(e);
+        if (_menu is not null || _dialogOpen || _closing || !_shown) return;
+        Close();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -375,16 +582,18 @@ internal sealed class LaunchpadWindow : Window
         _menu = null;
         _cancel.Cancel();
         _cancel.Dispose();
-        _tiles.Clear();
-        _grid.Children.Clear();
-        _glass.Close(); // 全屏玻璃必须一起收走，否则桌面上留一块挡住的玻璃
+        _list.Items.Clear();
+        _tilesByEntry.Clear();
+        _outsideWatch?.Dispose();
+        _outsideWatch = null;
+        _shadow.Close(); // 投影必须一起收走，否则桌面上留一圈灰边
         base.OnClosed(e);
     }
 
-    /// <summary>Esc、启动、点空白处都走这里：先播完退场动画再真的关。</summary>
+    /// <summary>Esc、启动、点外面、Alt+F4 都走这里。</summary>
     public new void Close()
     {
-        // 已经请求过关闭：说明上一次多半卡在退场动画上，直接硬关（这就是"关不掉"的根因）
+        // 已经请求过关闭：说明上一次多半卡住了，直接硬关（这就是"关不掉"的根因）
         if (_closing)
         {
             _closeWatchdog.Stop();
@@ -393,20 +602,14 @@ internal sealed class LaunchpadWindow : Window
         }
         _closing = true;
         _cancel.Cancel();
-        if (!_shown)
-        {
-            CloseNow();
-            return;
-        }
-        AnimateOut();
-        _closeWatchdog.Start();
+        CloseNow();
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
         if (!_closing)
         {
-            e.Cancel = true; // Alt+F4 也走淡出，不要一下子把全屏窗口抽走
+            e.Cancel = true; // 外部发来的关闭（Alt+F4 / WM_CLOSE）也走我们自己这一套收尾
             Close();
             return;
         }
@@ -416,84 +619,8 @@ internal sealed class LaunchpadWindow : Window
     void CloseNow()
     {
         _closeWatchdog.Stop();
+        StopScrollAnimation();
         base.Close();
-    }
-
-    static readonly CubicEase SmoothIn = new() { EasingMode = EasingMode.EaseOut };
-    static readonly CubicEase SmoothOut = new() { EasingMode = EasingMode.EaseIn };
-
-    void AnimateIn()
-    {
-        if (EntranceMs <= 0)
-        {
-            // 不做动画：直接把两层置为不透明（避免"先半透明再跳一下"的闪动）
-            _root.BeginAnimation(OpacityProperty, null);
-            _root.Opacity = 1;
-            _glass.SetOpacity(1);
-            return;
-        }
-        _root.Opacity = 0;
-        _root.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(EntranceMs)) { EasingFunction = SmoothIn });
-        _glass.Fade(0, 1, EntranceMs, SmoothIn);
-    }
-
-    void AnimateOut()
-    {
-        if (ExitMs <= 0)
-        {
-            CloseNow();
-            return;
-        }
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(ExitMs)) { EasingFunction = SmoothOut };
-        fade.Completed += (_, _) => CloseNow();
-        _root.BeginAnimation(OpacityProperty, fade);
-        _glass.Fade(1, 0, ExitMs, SmoothOut);
-    }
-
-    /// <summary>后台重扫开始菜单：结果和缓存不同就替换并重绘；同时刷新缓存文件。</summary>
-    async Task RefreshFromScanAsync(CancellationToken token)
-    {
-        try
-        {
-            var scanned = await Task.Run(LaunchpadModel.Scan, token);
-            if (token.IsCancellationRequested || _closing) return;
-
-            bool changed = scanned.Count != _all.Count
-                           || scanned.Where((e, i) => i < _all.Count && (e.Name != _all[i].Name || e.Shortcut != _all[i].Shortcut)).Any();
-            if (changed)
-            {
-                Log.Info($"Launchpad: refreshed from scan ({_all.Count} -> {scanned.Count})");
-                // 把已有图标按 Shortcut 带过去：列表变了也不用先空一帧再补图。
-                var previous = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
-                foreach (var old in _all) previous[old.Shortcut] = old;
-                foreach (var entry in scanned)
-                {
-                    if (entry.Icon is not null) continue;
-                    if (previous.TryGetValue(entry.Shortcut, out var old) && old.Icon is not null)
-                    {
-                        entry.Icon = old.Icon;
-                        entry.Target ??= old.Target;
-                    }
-                }
-                _all = scanned;
-                ApplyFilter();
-                LoadIcons(token);
-            }
-            _ = Task.Run(() => LaunchpadModel.SaveCache(scanned), CancellationToken.None);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Refreshing the Launchpad from a fresh scan");
-        }
-    }
-
-    void FocusSearch()
-    {
-        Activate();
-        _search.Focus();
-        Keyboard.Focus(_search);
     }
 
     // ───────────────────────── 扫描与加载 ─────────────────────────
@@ -531,7 +658,7 @@ internal sealed class LaunchpadWindow : Window
             return;
         }
 
-        // 没有缓存：先把窗口弹出来（显示"正在载入"），扫描在后台完成后再填网格，
+        // 没有缓存：先把窗口弹出来（显示"正在载入"），扫描在后台完成后再填列表，
         // 别让首次打开按 F4 后几秒钟屏幕上毫无反应。
         ShowLaunchpad();
 
@@ -556,27 +683,21 @@ internal sealed class LaunchpadWindow : Window
         _ = Task.Run(() => LaunchpadModel.SaveCache(scannedOnce), CancellationToken.None);
     }
 
-    /// <summary>玻璃先亮起来（DWM 亚克力在底下），内容窗口紧跟着带缩放进场。</summary>
+    /// <summary>抓屏 → 投影窗 → 面板窗，然后钉回置顶带最上面。</summary>
     void ShowLaunchpad()
     {
-        _openedAt = DateTime.UtcNow;
-        // 先让 Dock 收起来，抓屏里才不会有 Dock 自己的影子。
         OpenChanged?.Invoke(true);
 
         try
         {
-            var rect = ScreenRect();
-            // 抓屏必须在两个窗口显示之前：窗口一上屏，抓到的就是启动台自己的半透明黑底，
-            // 每开一次就黑一层 —— 深色下看起来就是一块黑板（macOS 是模糊壁纸透出来）。
+            var rect = PanelRect();
+            // 抓屏必须在窗口显示之前：窗口一上屏，抓到的就是面板自己的玻璃底。
             var capture = System.Diagnostics.Stopwatch.StartNew();
-            try { _glass.SetBackdrop(ScreenFrost.Capture(rect, divisor: 4, blurRadius: 18)); }
+            try { SetFrost(CaptureFrost(rect)); }
             catch (Exception ex) { Log.Error(ex, "Preparing the launchpad backdrop"); }
             capture.Stop();
-            _glass.Show();
-            _glass.SetBounds(rect);
-            _glass.FadeIn(EntranceMs);
+            _shadow.Show();   // 投影窗先出句柄，面板要挂在它上面
             Show();
-            // 显示后再钉一次置顶：启动台要固定在 Dock/其他置顶窗之上（用户要求）。
             PinTopmost();
             Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, process {Environment.TickCount64 - _startedAt}ms)");
         }
@@ -587,14 +708,86 @@ internal sealed class LaunchpadWindow : Window
         }
     }
 
+    /// <summary>
+    /// 抓面板那块屏幕模糊成玻璃底。BitBlt 偶尔会直接失败（实测在杀软弹提示的同一瞬间出现过一次，
+    /// 1 毫秒就返回 null），没有玻璃底面板会变成一层透明色片、后面的字看得一清二楚，所以失败了隔一拍再试。
+    /// </summary>
+    static ImageSource? CaptureFrost(RECT rect)
+    {
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            if (attempt > 1) System.Threading.Thread.Sleep(40);
+            if (ScreenFrost.Capture(rect, divisor: 3, blurRadius: 28) is { } frost) return frost;
+            Log.Info($"Launchpad: screen capture returned nothing (attempt {attempt})");
+        }
+        return null;
+    }
+
+    void SetFrost(ImageSource? blurred)
+    {
+        _frost.Source = blurred;
+        _frost.Visibility = blurred is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>后台重扫开始菜单：结果和缓存不同就替换并重绘；同时刷新缓存文件。</summary>
+    async Task RefreshFromScanAsync(CancellationToken token)
+    {
+        try
+        {
+            var scanned = await Task.Run(LaunchpadModel.Scan, token);
+            if (token.IsCancellationRequested || _closing) return;
+
+            bool changed = scanned.Count != _all.Count
+                           || scanned.Where((e, i) => i < _all.Count && (e.Name != _all[i].Name || e.Shortcut != _all[i].Shortcut)).Any();
+            if (changed)
+            {
+                Log.Info($"Launchpad: refreshed from scan ({_all.Count} -> {scanned.Count})");
+                // 把已有图标和分类按 Shortcut 带过去：列表变了也不用先空一帧再补图。
+                var previous = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var old in _all) previous[old.Shortcut] = old;
+                foreach (var entry in scanned)
+                {
+                    if (previous.TryGetValue(entry.Shortcut, out var old))
+                    {
+                        entry.Icon ??= old.Icon;
+                        entry.Target ??= old.Target;
+                        entry.Category = old.Category;
+                    }
+                }
+                _all = scanned;
+                ApplyFilter(preserveScroll: true);
+                LoadIcons(token);
+            }
+            _ = Task.Run(() => LaunchpadModel.SaveCache(scanned), CancellationToken.None);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Refreshing the Launchpad from a fresh scan");
+        }
+    }
+
+    void FocusSearch()
+    {
+        Activate();
+        _search.Focus();
+        Keyboard.Focus(_search);
+    }
+
     async void LoadIcons(CancellationToken token)
     {
         var entries = _all;
+        var dispatcher = Dispatcher;
+        // 分类在后台线程算好（要读系统注册表、解析每条的目标），算完回 UI 线程按分类重新分段一次。
+        void Classified() => dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!token.IsCancellationRequested && !_closing) ApplyFilter(preserveScroll: true);
+        }));
         try
         {
             // 回调把值类型的 token 一起带进去：窗口关掉后 _cancel 会被 Dispose，
             // 后台线程再去读它就有 ObjectDisposedException 的风险（Token 属性会抛）。
-            await Task.Run(() => LaunchpadModel.LoadIcons(entries, entry => IconReady(entry, token), token), token);
+            await Task.Run(() => LaunchpadModel.LoadIcons(entries, entry => IconReady(entry, token), token, Classified), token);
         }
         catch (OperationCanceledException)
         {
@@ -606,23 +799,18 @@ internal sealed class LaunchpadWindow : Window
         }
     }
 
-    /// <summary>后台线程解出一个图标：只刷新它自己的格子，不重建整页。</summary>
+    /// <summary>后台线程解出一个图标：只刷新它自己的格子，不重建列表。</summary>
     void IconReady(LaunchpadEntry entry, CancellationToken token)
     {
         if (token.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            foreach (var tile in _tiles)
-                if (ReferenceEquals(tile.Entry, entry)) tile.SetIcon(entry.Icon);
-        });
+            if (_tilesByEntry.TryGetValue(entry, out var tiles))
+                foreach (var tile in tiles) tile.SetIcon(entry.Icon);
+        }));
     }
 
-    // ───────────────────────── 过滤、分页与高亮 ─────────────────────────
-
-    int PageCount => (_results.Count + LaunchpadModel.PageSize - 1) / LaunchpadModel.PageSize;
-
-    /// <summary>当前页里的第几格。</summary>
-    int SelectedSlot => _selected - _page * LaunchpadModel.PageSize;
+    // ───────────────────────── 分段 ─────────────────────────
 
     void OnSearchChanged()
     {
@@ -631,118 +819,333 @@ internal sealed class LaunchpadWindow : Window
         ApplyFilter();
     }
 
-    void ApplyFilter()
+    static string UsageKey(LaunchpadEntry entry) =>
+        LaunchStats.Key(entry.IsWebApp ? entry.WebUrl ?? entry.Shortcut : entry.Shortcut);
+
+    /// <summary>建议段 = 最常用的几个（本地启动计数 + 当前运行中兜底），固定在最上方。</summary>
+    List<LaunchpadEntry> Suggestions()
     {
-        var query = _search.Text.Trim();
-        _results = query.Length == 0 ? _all : _all.Where(entry => entry.Matches(query)).ToList();
-        _selected = -1;   // 不预选：打开时不该有一个格子自己亮着
-        ShowPage(0);
+        var byKey = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in _all)
+        {
+            string key = UsageKey(entry);
+            if (key.Length > 0 && !byKey.ContainsKey(key)) byKey[key] = entry;
+        }
+        var list = new List<LaunchpadEntry>();
+        foreach (string key in _usageRank.Keys.OrderBy(k => _usageRank[k]))
+            if (byKey.TryGetValue(key, out var entry) && !list.Contains(entry) && list.Count < SuggestionCount) list.Add(entry);
+        return list;
     }
 
-    void ShowPage(int index)
-    {
-        _page = PageCount == 0 ? 0 : Math.Clamp(index, 0, PageCount - 1);
-        _hoverSlot = -1;
-        _grid.Children.Clear();
-        _tiles.Clear();
+    /// <summary>分类内常用优先：按启动记录的名次排（运行中的按最近用加分），没记录的保持原来的名称顺序。</summary>
+    List<LaunchpadEntry> CommonFirst(IEnumerable<LaunchpadEntry> entries) =>
+        entries.OrderBy(e => _usageRank.TryGetValue(UsageKey(e), out int rank) ? rank : int.MaxValue).ToList();
 
-        int start = _page * LaunchpadModel.PageSize;
-        for (int slot = 0; slot < LaunchpadModel.PageSize && start + slot < _results.Count; slot++)
+    /// <summary>
+    /// 按搜索词和分类排分段：没搜索时 = 建议（可在设置里关）+ 按设置顺序排列的每个分类一段
+    /// （各一行，或展开的那个分类全展开；段内常用优先）；搜索时 = 所有命中项排成一段（多行）。
+    /// 重建列表并滚回顶部。
+    /// </summary>
+    void ApplyFilter(Section? keepAt = null, double anchorY = double.NaN, bool preserveScroll = false)
+    {
+        var query = _search.Text.Trim();
+        _sections.Clear();
+
+        if (query.Length > 0)
         {
-            var tile = new TileView(this, _results[start + slot]);
-            Grid.SetColumn(tile.Root, slot % LaunchpadModel.Columns);
-            Grid.SetRow(tile.Root, slot / LaunchpadModel.Columns);
-            _grid.Children.Add(tile.Root);
-            _tiles.Add(tile);
+            var hits = _all.Where(entry => entry.Matches(query)).ToList();
+            _sections.Add(new Section(null, Loc.T("Results"), hits) { Expanded = true });
+        }
+        else
+        {
+            var suggestedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_showSuggestions)
+            {
+                var suggestions = Suggestions();
+                if (suggestions.Count > 0)
+                {
+                    _sections.Add(new Section(null, Loc.T("Suggestions"), suggestions) { Expanded = false, Compact = true });
+                    foreach (var entry in suggestions) suggestedKeys.Add(UsageKey(entry));
+                }
+            }
+
+            // 首屏去重（评审第 2 条：Chrome/微信在「建议」和分组里各出现一次，浪费半屏）：进了建议的应用不再占分类首行的位置，
+            // 分类段里只留其余常用项；关掉「建议」开关或搜索时不受影响，应用也不会从面板里丢（搜索能搜到全部）。
+            foreach (var category in _categoryOrder)
+            {
+                var entries = CommonFirst(_all.Where(entry => entry.Category == category && !suggestedKeys.Contains(UsageKey(entry))));
+                if (entries.Count == 0) continue;
+                _sections.Add(new Section(category, AppCategories.DisplayName(category), entries) { Expanded = _expandedCategories.Contains(category) });
+            }
+        }
+
+        // 展开的分类已经没有应用了（卸载 / 改了分类）：从展开集合里清掉；搜索时不动，清空搜索后仍保持
+        if (query.Length == 0)
+        {
+            int removed = _expandedCategories.RemoveWhere(c => !_sections.Any(s => s.Category == c));
+            if (removed > 0 && keepAt is not null && _sections.All(s => s.Category != keepAt.Category)) keepAt = null;
+        }
+
+        _selected = -1;
+        _hovered = -1;
+        if (double.IsNaN(anchorY)) Rebuild(preserveOffset: preserveScroll);
+        else Rebuild(new Anchor(keepAt, anchorY));
+    }
+
+    /// <summary>重建列表时要钉住的那一段（见 <see cref="Rebuild"/>）。</summary>
+    readonly record struct Anchor(Section? Section, double Y);
+
+    /// <summary>
+    /// 按当前分段重建列表：每段一个 <see cref="SectionView"/>。给了 <paramref name="keepAt"/> 就不回顶部，
+    /// 而是让那一段的标题在重建后还停在同一屏幕位置（点「显示全部」/「收起」时用 —— 之前一律回顶，
+    /// 用户 2026-12-27 点名是 bug）。
+    /// </summary>
+    /// <summary>
+    /// 这一段这次实际显示的应用（收起时只取一行 <see cref="AppsPanelLayout.Columns"/> 个，建议段与分类段同宽同列）。
+    /// <see cref="Rebuild"/> 填 <see cref="_results"/> 和 <see cref="SectionView"/> 画图标必须用同一份口径，
+    /// 否则格子的 ResultIndex 会和下一段错位、出现两处同时高亮。
+    /// </summary>
+    static List<LaunchpadEntry> ShownEntries(Section section, AppsPanelLayout layout)
+    {
+        int perRow = layout.Columns;
+        return section.Expanded ? section.Entries : section.Entries.Take(perRow).ToList();
+    }
+
+    void Rebuild(Anchor? keep = null, bool preserveOffset = false)
+    {
+        Section? keepAt = keep?.Section;
+        // 重建前记下锚点段的标题在屏幕上的位置（相对滚动容器）
+        double anchorY = double.NaN;
+        if (keepAt is not null && _scroll is not null)
+            anchorY = SectionTitleOnScreen(keepAt);
+        // 后台刷新（分类算完 / 重扫开始菜单 / 改分类 / 删条目）会重建列表：用户可能已经往下滚了，
+        // 不能借机滚回顶部（用户 2026-12-28："刚打开往下滚动会出现被拉回的现象"）。
+        double keptOffset = preserveOffset && _scroll is not null ? _scroll.VerticalOffset : double.NaN;
+        _list.Items.Clear();
+        _tilesByEntry.Clear();
+        _results.Clear();
+        foreach (var section in _sections)
+        {
+            int first = _results.Count;
+            _list.Items.Add(new SectionView(this, section, first));
+            var shown = ShownEntries(section, _layout);
+            _results.AddRange(shown);
         }
 
         _message.Text = _scanning ? Loc.T("Loading…") : Loc.T("No Results");
-        _message.Visibility = _results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        BuildDots();
-        UpdateSelection();
+        _message.Visibility = _results.Count == 0 && !_scanning ? Visibility.Visible : Visibility.Collapsed;
+        if (keep is not null && !double.IsNaN(anchorY)) RestoreSectionAt(keepAt!, keep.Value.Y);
+        else if (!double.IsNaN(keptOffset)) RestoreOffset(keptOffset);
+        else ScrollTo(0, smooth: false);
+        // 新行还没排进可视树，范围（ExtentHeight）要等一轮排版才对
+        Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    void BuildDots()
+    void ApplyStates()
     {
-        int pages = PageCount;
-        if (pages != _dotCount)
-        {
-            _dotCount = pages;
-            _dots.Children.Clear();
-            for (int i = 0; i < pages; i++)
-            {
-                var dot = new Ellipse
-                {
-                    Width = 7,
-                    Height = 7,
-                    Margin = new Thickness(4, 0, 4, 0),
-                    Fill = _dotOff,
-                    Tag = i,
-                };
-                dot.MouseLeftButtonUp += (sender, args) =>
-                {
-                    args.Handled = true;
-                    Select((int)((Ellipse)sender).Tag * LaunchpadModel.PageSize);
-                };
-                _dots.Children.Add(dot);
-            }
-        }
-        for (int i = 0; i < _dots.Children.Count; i++)
-            if (_dots.Children[i] is Ellipse dot) dot.Fill = i == _page ? _dotOn : _dotOff;
-        _dots.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed; // 只有一页时 mac 也不画点
+        // 按**具体格子**（_results 里的序号）高亮，不是按应用：同一个应用会同时出现在「建议」和它的分类段里，
+        // 按 Entry 比对会让两个格子一起亮（用户 2026-12-28："悬停建议上的图标，下方同样图标也显示悬停阴影"）。
+        foreach (var tiles in _tilesByEntry.Values)
+            foreach (var tile in tiles) tile.Apply(tile.ResultIndex == _selected, tile.ResultIndex == _hovered);
     }
 
-    void UpdateSelection()
-    {
-        for (int slot = 0; slot < _tiles.Count; slot++) _tiles[slot].Apply(slot == SelectedSlot, slot == _hoverSlot);
-    }
+    LaunchpadEntry? SelectedEntry => _selected >= 0 && _selected < _results.Count ? _results[_selected] : null;
 
-    /// <summary>选中第 index 项（全量结果里的序号），需要时换页。</summary>
+    /// <summary>选中第 index 项（_results 里的序号），并把它滚进视野。</summary>
     void Select(int index)
     {
         if (_results.Count == 0) return;
-        index = Math.Clamp(index, 0, _results.Count - 1);
-        _selected = index;
-        int page = index / LaunchpadModel.PageSize;
-        if (page != _page) ShowPage(page);
-        else UpdateSelection();
+        _selected = Math.Clamp(index, 0, _results.Count - 1);
+        ApplyStates();
+        EnsureVisible(_selected);
     }
 
     void Move(int delta) => Select(_selected < 0 ? 0 : _selected + delta);   // 未选中时任何方向键都落在第一格
 
-    void TurnPage(int delta)
+    void EnsureVisible(int index)
     {
-        if (PageCount <= 1) return;
-        int page = Math.Clamp(_page + delta, 0, PageCount - 1);
-        if (_selected < 0)
-        {
-            // 滚轮/PageUp 只翻页，不建立选中：否则每滑一下就点亮第一格。
-            ShowPage(page);
-            return;
-        }
-        // 已经有选中项时，把它带到新页的第一格，方向键接着就能用。
-        Select(page * LaunchpadModel.PageSize);
+        if (_scroll is null) return;
+        var entry = _results[index];
+        if (!_tilesByEntry.TryGetValue(entry, out var tiles) || tiles.Count == 0) return;
+        var tile = tiles.FirstOrDefault(t => t.ResultIndex == index) ?? tiles[0];
+        // 格子在滚动坐标里的顶边 = 格子相对列表的偏移 + 列表当前的滚动偏移
+        double top = tile.Root.TranslatePoint(new Point(0, 0), _list).Y + _scroll.VerticalOffset;
+        double height = tile.Root.ActualHeight;
+        double target = top < _scroll.VerticalOffset ? top
+            : top + height > _scroll.VerticalOffset + _scroll.ViewportHeight ? top + height - _scroll.ViewportHeight
+            : _scroll.VerticalOffset;
+        ScrollTo(target, smooth: true);
     }
 
-    void SetHover(int slot)
+    void SetHover(int index)
     {
-        if (_hoverSlot == slot) return;
-        _hoverSlot = slot;
-        UpdateSelection();
+        if (_hovered == index) return;
+        _hovered = index;
+        ApplyStates();
     }
 
     /// <summary>
     /// 取消高亮：右键那一下会把这一格标成"选中"当菜单上下文，而菜单是独立的分层窗口 ——
-    /// 它盖在格子上时启动台收不到 MouseLeave，悬停底色也会留着。菜单一关就把两个都清掉，
+    /// 它盖在格子上时面板收不到 MouseLeave，悬停底色也会留着。菜单一关就把两个都清掉，
     /// 否则屏幕上留下那块灰底（用户："阴影还是有问题"，2026-12-01）。
     /// </summary>
     void ClearHighlight()
     {
-        if (_selected < 0 && _hoverSlot < 0) return;
+        if (_selected < 0 && _hovered < 0) return;
         _selected = -1;
-        _hoverSlot = -1;
-        UpdateSelection();
+        _hovered = -1;
+        ApplyStates();
     }
+
+    /// <summary>某段标题此刻在滚动容器视口里的 Y（没实例化/不可见就是 NaN）。</summary>
+    double SectionTitleOnScreen(Section section)
+    {
+        foreach (var view in _list.Items.OfType<SectionView>())
+            if (ReferenceEquals(view.Section, section) && view.IsLoaded)
+                return view.TranslatePoint(new Point(0, 0), _listHost).Y;
+        return double.NaN;
+    }
+
+    /// <summary>重建后让锚点段的标题回到原来的屏幕位置（布局排完再对，否则量到的是旧布局）。</summary>
+    void RestoreSectionAt(Section section, double anchorY)
+    {
+        void Step()
+        {
+            if (_scroll is null || _closing) return;
+            double now = SectionTitleOnScreen(_sections.FirstOrDefault(s => s.Category == section.Category && s.Title == section.Title)
+                                              ?? section);
+            if (!double.IsNaN(now))
+                ScrollTo(AppsPanelLayout.RestoreScrollOffset(_scroll.VerticalOffset, now, anchorY), smooth: false);
+            UpdateThumb();
+        }
+        Dispatcher.BeginInvoke(new Action(Step), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    /// <summary>重建后把滚动位置放回原来的偏移；虚拟化列表范围要等排版后才准，先放一次再补一次。</summary>
+    void RestoreOffset(double offset)
+    {
+        if (_scroll is null) return;
+        _scroll.ScrollToVerticalOffset(Math.Clamp(offset, 0, Math.Max(0, _scroll.ScrollableHeight)));
+        void Step()
+        {
+            if (_scroll is null || _closing) return;
+            ScrollTo(offset, smooth: false);
+            UpdateThumb();
+        }
+        Dispatcher.BeginInvoke(new Action(Step), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    /// <summary>点了某段的「显示全部 / 收起」：展开或收起这个分类（可以多个同时展开）。</summary>
+    void ToggleExpanded(AppCategory? category)
+    {
+        if (category is not { } value) return;
+        var anchor = _sections.FirstOrDefault(s => s.Category == value);
+        double anchorY = _scroll is null ? double.NaN : (anchor is null ? double.NaN : SectionTitleOnScreen(anchor));
+        if (!_expandedCategories.Remove(value)) _expandedCategories.Add(value);
+        ApplyFilter(keepAt: anchor, anchorY);
+        FocusSearch();
+    }
+
+    /// <summary>
+    /// 搜索框左侧的 WindowsDock 品牌图标：线稿轮廓版（`app/art/icon-brand.svg`，只有窗口 + 程序坞的描边，
+    /// 无底板/无填色），用次级文字灰而不是纯黑白：深色主题 #ADADB4、浅色主题 #6E6E73
+    /// （用户 2026-12-28：纯黑太抢视觉中心；和「显示全部」的灰一致，退到背景里）。
+    /// </summary>
+    static ImageSource? LoadBrandGlyph(bool dark)
+    {
+        try
+        {
+            string resource = "WindowsDock.Icons.app-brand." + (dark ? "dark" : "light") + ".png";
+            using var stream = typeof(LaunchpadWindow).Assembly.GetManifestResourceStream(resource);
+            if (stream is null) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.StreamSource = stream;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    // ───────────────────────── 滚动 ─────────────────────────
+
+    /// <summary>
+    /// 滚到 <paramref name="target"/>（夹在可滚范围内）；<paramref name="smooth"/> 时交给指数平滑逐帧追过去。
+    /// 滚轮连续滚动时只更新 <see cref="_scrollTarget"/>（已在跑就不重启），速度自然衔接、不丢格、不顿挫；
+    /// 瞬时定位（重建后回顶、恢复位置）走非平滑路径一步到位。
+    /// </summary>
+    void ScrollTo(double target, bool smooth)
+    {
+        if (_scroll is null) return;
+        target = Math.Clamp(target, 0, Math.Max(0, _scroll.ScrollableHeight));
+        double current = _scroll.VerticalOffset;
+        if (!smooth || ScrollTauSeconds <= 0 || Math.Abs(target - current) < 0.5)
+        {
+            StopScrollAnimation();
+            _scrollTarget = target;
+            _scroll.ScrollToVerticalOffset(target);
+            return;
+        }
+        _scrollTarget = target;
+        if (_scrollAnimating) return;
+        _scrollLastTick = Environment.TickCount64;
+        _scrollAnimating = true;
+        SetScrolling(true);
+        // 挂在 CompositionTarget.Rendering（每帧渲染前）而不是计时器：步进和屏幕刷新对齐，不抖
+        CompositionTarget.Rendering += OnScrollFrame;
+    }
+
+    void StopScrollAnimation()
+    {
+        if (!_scrollAnimating) return;
+        CompositionTarget.Rendering -= OnScrollFrame;
+        _scrollAnimating = false;
+        _scrollTarget = _scroll is null ? _scrollTarget : _scroll.VerticalOffset;
+        SetScrolling(false);
+    }
+
+    void OnScrollFrame(object? sender, EventArgs e)
+    {
+        if (_scroll is null) { StopScrollAnimation(); return; }
+        long now = Environment.TickCount64;
+        double dt = Math.Clamp((now - _scrollLastTick) / 1000.0, 0.001, 0.05);
+        _scrollLastTick = now;
+        double current = _scroll.VerticalOffset;
+        double remaining = _scrollTarget - current;
+        if (Math.Abs(remaining) < 0.35)
+        {
+            _scroll.ScrollToVerticalOffset(_scrollTarget);
+            StopScrollAnimation();
+            return;
+        }
+        // 指数平滑：帧率无关，连续滚轮只改目标，速度不会被打断
+        double k = 1 - Math.Exp(-dt / ScrollTauSeconds);
+        _scroll.ScrollToVerticalOffset(current + remaining * k);
+    }
+
+    /// <summary>滚动中图标用线性插值（Fant 重采样在软件渲染下每帧要多花十几毫秒），停下再换回高质量。</summary>
+    void SetScrolling(bool scrolling) =>
+        RenderOptions.SetBitmapScalingMode(_list, scrolling ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality);
+
+    void UpdateThumb()
+    {
+        if (_scroll is null) return;
+        double viewport = _scroll.ViewportHeight, extent = _scroll.ExtentHeight, track = _listHost.ActualHeight;
+        if (extent <= viewport + 0.5 || track <= 0)
+        {
+            _thumb.Visibility = Visibility.Collapsed;
+            return;
+        }
+        double height = Math.Min(Math.Max(28, track * viewport / extent), track);
+        double ratio = _scroll.ScrollableHeight > 0 ? Math.Clamp(_scroll.VerticalOffset / _scroll.ScrollableHeight, 0, 1) : 0;
+        _thumb.Height = height;
+        _thumb.Margin = new Thickness(0, (track - height) * ratio, 6, 0);
+        _thumb.Visibility = Visibility.Visible;
+    }
+
+    // ───────────────────────── 右键菜单 ─────────────────────────
 
     void Launch(LaunchpadEntry entry)
     {
@@ -754,16 +1157,17 @@ internal sealed class LaunchpadWindow : Window
     /// <summary>
     /// 启动台里右键一个应用。
     ///
-    /// 两件事分开：**在不在 Dock 里**（「在程序坞中保留」/「添加到拓展坞」）和**应用自己的设置**
-    /// （图标样式、选择图标、登录时启动、以管理员运行，都存在 <see cref="DockConfig.AppOverrides"/>）。
-    /// 改这些不会把应用固定进 Dock（用户："不是改变图标之后就必须保留在拓展坞"）；
-    /// 渲染和启动时应用设置优先，所以启动台和 Dock 上同一个应用一致，也不用区分固定没固定。
+    /// 三件事分开：**在不在 Dock 里**（「在程序坞中保留」/「添加到拓展坞」）、**应用自己的设置**
+    /// （图标样式、选择图标、登录时启动、以管理员运行，都存在 <see cref="DockConfig.AppOverrides"/>）、
+    /// 和**分类**（同一份 AppOverrides 的 <see cref="AppOverride.Category"/>，自动分不准的在这里手动定）。
+    /// 改这些不会把应用固定进 Dock（用户："不是改变图标之后就必须保留在拓展坞"）。
     /// </summary>
     void ShowMenu(LaunchpadEntry entry)
     {
-        // 统一的 macOS 风格弹窗（原来是 WPF ContextMenu，白底直角，和启动台完全不搭）
         var menu = new PopMenu();
         menu.Add(Loc.T("Open"), () => Launch(entry));
+        AddCategoryMenu(menu, entry);
+
         if (entry.IsWebApp)
         {
             string webUrl = entry.WebUrl ?? entry.Shortcut;
@@ -773,12 +1177,7 @@ internal sealed class LaunchpadWindow : Window
                 menu.Add("添加到拓展坞", () => { LaunchpadPins.PinWebAppToDock(entry); FocusSearch(); });
             menu.Add("从启动台移除", () => RemoveFromLaunchpad(entry));
             _menu = menu;
-            menu.Closed += () =>
-            {
-                _menu = null;
-                ClearHighlight();
-                if (!_closing) FocusSearch();
-            };
+            menu.Closed += AfterMenuClosed;
             if (GetCursorPos(out var wp)) menu.Show(wp.X, wp.Y);
             return;
         }
@@ -834,14 +1233,28 @@ internal sealed class LaunchpadWindow : Window
         if (!entry.IsShellItem) menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
 
         _menu = menu;
-        // 菜单关掉后：高亮的灰底跟着走，键盘回到搜索框（窗口正在关时不要再 Activate 抢前台）
-        menu.Closed += () =>
-        {
-            _menu = null;
-            ClearHighlight();
-            if (!_closing) FocusSearch();
-        };
+        menu.Closed += AfterMenuClosed;
         if (GetCursorPos(out var p)) menu.Show(p.X, p.Y);
+    }
+
+    /// <summary>「分类 ▸」：自动（规则 + 系统值）或手动指定一类。</summary>
+    void AddCategoryMenu(PopMenu menu, LaunchpadEntry entry)
+    {
+        string? manualKey = null;
+        try { manualKey = DockConfig.LoadOrCreate().AppOverrideFor(entry.Shortcut)?.Category; } catch { /* 配置读不了就当没手动设过 */ }
+        AppCategory? manual = AppCategories.TryParse(manualKey, out var parsed) ? parsed : null;
+        var categoryMenu = menu.AddSubmenu(Loc.T("Category"));
+        categoryMenu.Add(Loc.T("Automatic"), () => SetCategory(entry, null), isChecked: manual is null);
+        foreach (var category in Enum.GetValues<AppCategory>())
+            categoryMenu.Add(AppCategories.DisplayName(category), () => SetCategory(entry, category), isChecked: manual == category);
+    }
+
+    void SetCategory(LaunchpadEntry entry, AppCategory? category)
+    {
+        AppOverrides.SetCategory(entry.Shortcut, category.HasValue ? AppCategories.Key(category.Value) : null);
+        try { AppCategories.Assign([entry], DockConfig.LoadOrCreate()); }
+        catch (Exception ex) { Log.Error(ex, "Classifying an app after a manual change"); }
+        ApplyFilter(preserveScroll: true);   // 换了类就换段，但不要把用户滚到的位置打回顶部
     }
 
     /// <summary>
@@ -855,6 +1268,18 @@ internal sealed class LaunchpadWindow : Window
                || entry.Shortcut.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>菜单关掉后：高亮跟着走，键盘回到搜索框；但焦点已经被别的程序拿走就关面板，别抢回来。</summary>
+    void AfterMenuClosed()
+    {
+        _menu = null;
+        ClearHighlight();
+        if (_closing || _dialogOpen) return;
+        var foreground = GetForegroundWindow();
+        GetWindowThreadProcessId(foreground, out uint pid);
+        if (foreground == _hwnd || pid == (uint)Environment.ProcessId) FocusSearch();
+        else Close();
+    }
+
     /// <summary>移除手动加入启动台的一条（只删配置里的手动条目，不碰开始菜单、不碰 Dock 固定项）。</summary>
     void RemoveFromLaunchpad(LaunchpadEntry entry)
     {
@@ -863,12 +1288,12 @@ internal sealed class LaunchpadWindow : Window
             string url = entry.WebUrl ?? entry.Shortcut;
             if (!LaunchpadPins.RemoveWebApp(url)) return;
             _all.RemoveAll(e => e.IsWebApp && WebApps.SameUrl(e.WebUrl, url));
-            ApplyFilter();
+            ApplyFilter(preserveScroll: true);
             return;
         }
         if (!LaunchpadPins.Unpin(entry.Shortcut)) return;
         _all.RemoveAll(e => e.IsCustom && LaunchpadPins.SameEntry(e, entry.Shortcut));
-        ApplyFilter();
+        ApplyFilter(preserveScroll: true);
     }
 
     /// <summary>改图标：先落配置，再把启动台自己的这一格重画（不重画的话菜单关掉后图标纹丝不动）。</summary>
@@ -900,11 +1325,13 @@ internal sealed class LaunchpadWindow : Window
             Filter = "图标文件|*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe;*.dll|所有文件|*.*",
             CheckFileExists = true,
         };
-        if (dlg.ShowDialog() != true) return;
+        _dialogOpen = true;   // 对话框开着时面板会失去焦点，那不是"点到了外面"
+        bool? picked;
+        try { picked = dlg.ShowDialog(this); }
+        finally { _dialogOpen = false; }
+        if (picked != true) return;
         SetIcon(entry, () => AppOverrides.SetPath(entry.Shortcut, dlg.FileName));
     }
-
-    PopMenu? _menu;
 
     /// <summary>
     /// 启动台里点任何地方（空白处、别的图标、右键）都先收掉右键菜单。
@@ -936,19 +1363,19 @@ internal sealed class LaunchpadWindow : Window
                 Move(1);
                 break;
             case Key.Up:
-                Move(-LaunchpadModel.Columns);
+                Move(-_layout.Columns);
                 break;
             case Key.Down:
-                Move(LaunchpadModel.Columns);
+                Move(_layout.Columns);
                 break;
-            case Key.PageUp:
-                TurnPage(-1);
+            case Key.Home:
+                Select(0);
                 break;
-            case Key.PageDown:
-                TurnPage(1);
+            case Key.End:
+                Select(_results.Count - 1);
                 break;
             case Key.Enter:
-                if (_results.Count > 0 && _selected >= 0) Launch(_results[_selected]);
+                if (SelectedEntry is { } chosen) Launch(chosen);
                 break;
             default:
                 return; // 其余按键（包括退格）留给搜索框
@@ -959,17 +1386,13 @@ internal sealed class LaunchpadWindow : Window
     protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
     {
         base.OnPreviewMouseWheel(e);
-        if (e.Delta == 0) return;
-        _wheel += e.Delta;
-        // 触控板一次滚一格只走 10~30：攒够一格滚轮（120）再翻页，否则会连着翻好几页
-        if (Math.Abs(_wheel) >= 120)
-        {
-            TurnPage(_wheel < 0 ? 1 : -1);
-            _wheel = 0;
-        }
+        if (e.Delta == 0 || _scroll is null) return;
+        // 不用 ScrollViewer 自己的滚轮（一下跳 48px，触控板会一格一格顿）：按滚量连续滚，带一小段过渡。
+        // 正在平滑滚动时在「累积目标」上继续加，而不是在中途位置上加 —— 否则快速滚会丢格（2026-12-28）。
+        double baseOffset = _scrollAnimating ? _scrollTarget : _scroll.VerticalOffset;
+        ScrollTo(baseOffset - e.Delta / 120.0 * WheelStep, smooth: true);
         e.Handled = true;
     }
-
 
     static SolidColorBrush Frozen(byte r, byte g, byte b, byte a = 0xFF)
     {
@@ -978,184 +1401,295 @@ internal sealed class LaunchpadWindow : Window
         return brush;
     }
 
-    // ───────────────────────── 一格图标 ─────────────────────────
+    static Brush Frozen(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    // ───────────────────────── 列表、分段、格子 ─────────────────────────
+
+    /// <summary>分段元素自己就是容器（<see cref="SectionView"/>），ItemsControl 只负责按视野惰性地把它们放进可视树。</summary>
+    sealed class AppList : ItemsControl
+    {
+        protected override bool IsItemItsOwnContainerOverride(object item) => item is SectionView;
+    }
+
+    /// <summary>
+    /// 一段：顶部一行小标题（左：分类名 + 紧跟的「显示全部」）+ 图标行（只放一行，或展开时多行）+ 底部分隔线。
+    /// 高度按内容算：标题行 + N × 行高。
+    /// </summary>
+    sealed class SectionView : Grid
+    {
+        public Section Section { get; }
+
+        public SectionView(LaunchpadWindow owner, Section section, int firstResultIndex)
+        {
+            Section = section;
+            var layout = owner._layout;
+            int columns = layout.Columns;
+            // 「建议」段只把图标 / 行高 / 字号做小一档，列数和列格子与下方分类完全共用同一套 ColumnPitch 网格，
+            // 同一列的建议图标与分类图标中心严格上下对齐（评审第 1 条；用户拍板建议改回与列数一致的 6 个）。
+            bool compact = section.Compact;
+            double iconSize = layout.Icon * (compact ? AppsPanelLayout.SuggestionIconRatio : 1);
+            double rowHeight = layout.SectionHeight * (compact ? AppsPanelLayout.SuggestionRowRatio : 1);
+            double labelSize = layout.TextSize * (compact ? AppsPanelLayout.SuggestionTextRatio : 1);
+            double textInset = layout.ContentInset - layout.GridInset;   // 标题贴齐首图标外沿（评审第 3 条）
+
+            var shown = ShownEntries(section, layout);
+            int rows = Math.Max(1, (shown.Count + columns - 1) / columns);
+
+            Width = columns * layout.ColumnPitch;
+            Height = layout.SectionHeader + rows * rowHeight + (rows - 1) * layout.RowGap;
+            for (int column = 0; column < columns; column++)
+                ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ColumnPitch) });
+            RowDefinitions.Add(new RowDefinition { Height = new GridLength(layout.SectionHeader) });
+            for (int row = 0; row < rows; row++)
+                RowDefinitions.Add(new RowDefinition { Height = new GridLength(rowHeight) });
+
+            // 标题行：分类名 + 紧跟其后的「显示全部 / 收起」（评审第 4 条：放整行最右端视线要横跨一整行，挪到标题旁边）
+            var header = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(textInset, 0, 0, 0),
+            };
+            header.Children.Add(new TextBlock
+            {
+                Text = section.Title,
+                Foreground = owner._text,
+                FontFamily = Font,
+                FontSize = layout.SectionTextSize,
+                FontWeight = FontWeights.SemiBold,
+                Opacity = 0.82,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            if (section.Category is { } category)
+            {
+                var toggle = new TextBlock
+                {
+                    Text = section.Expanded ? Loc.T("Show Less") : Loc.T("Show All"),
+                    Foreground = owner._subtle,
+                    FontFamily = Font,
+                    FontSize = layout.SectionTextSize,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Cursor = Cursors.Hand,
+                    // 命中区域大一点：小字不好点；左留白兼作与标题的间距
+                    Padding = new Thickness(0, 4, 8, 4),
+                    Margin = new Thickness(10, 0, 0, 0),
+                };
+                toggle.MouseLeftButtonUp += (_, args) =>
+                {
+                    args.Handled = true;
+                    owner.ToggleExpanded(category);
+                };
+                header.Children.Add(toggle);
+            }
+            SetColumnSpan(header, columns);
+            SetRow(header, 0);
+            Children.Add(header);
+
+            // 图标：建议段与分类段共用同一套列格子（i % columns 列、ColumnPitch 宽），列中心一一对齐
+            for (int i = 0; i < shown.Count; i++)
+            {
+                var tile = new TileView(owner, shown[i], firstResultIndex + i, iconSize, labelSize);
+                SetColumn(tile.Root, i % columns);
+                SetRow(tile.Root, 1 + i / columns);
+                Children.Add(tile.Root);
+            }
+
+            // 段底分隔线，横贯整行
+            var divider = new Border { Height = 1, Background = owner._divider, VerticalAlignment = VerticalAlignment.Bottom };
+            SetColumnSpan(divider, columns);
+            SetRowSpan(divider, rows + 1);
+            Children.Add(divider);
+        }
+    }
 
     /// <summary>一个应用：图标、名称、悬停/选中高亮，以及左键启动、右键菜单。</summary>
     sealed class TileView
     {
-        readonly LaunchpadWindow _owner;
         readonly Image _icon;
-        readonly SquircleSurface _bubble;
-        readonly TextBlock _label;
+        readonly SquircleSurface _hoverLayer, _selectLayer;
 
-        public TileView(LaunchpadWindow owner, LaunchpadEntry entry)
+        public TileView(LaunchpadWindow owner, LaunchpadEntry entry, int resultIndex, double iconSize, double labelSize)
         {
-            _owner = owner;
             Entry = entry;
+            ResultIndex = resultIndex;
+            var layout = owner._layout;
+            Color baseHover = (owner._tileHover as SolidColorBrush)?.Color ?? Color.FromArgb(0x0F, 255, 255, 255);
+            bool dark = baseHover.R > 128;   // 深色主题叠白、浅色主题叠黑
+            double radius = iconSize * 0.34;
+
+            // 注意：SquircleSurface.OnRender 用 DrawGeometry 画背景，WPF 会把传进去的画刷自动 Freeze！
+            // 所以不能去动画 Brush.Color（上次就因此抛 InvalidOperationException 导致悬停整个失效）。
+            // 这里预置两层固定画刷的背景板，只对它们各自的 Opacity（普通 UIElement 属性，不会冻结）做淡入淡出。
+            _hoverLayer = new SquircleSurface
+            {
+                Radius = radius,
+                Background = Frozen(dark ? (byte)255 : (byte)0, dark ? (byte)255 : (byte)0, dark ? (byte)255 : (byte)0, dark ? (byte)0x14 : (byte)0x18),
+                BorderBrush = Frozen(dark ? (byte)255 : (byte)0, dark ? (byte)255 : (byte)0, dark ? (byte)255 : (byte)0, dark ? (byte)0x20 : (byte)0x1A),
+                BorderThickness = new Thickness(1),
+                Opacity = 0,
+                IsHitTestVisible = false,   // 鼠标事件全部落给外层 Root，移入移出干净不抖
+            };
+            _selectLayer = new SquircleSurface
+            {
+                Radius = radius,
+                Background = owner._tileSelected,
+                BorderBrush = owner._tileOutline,
+                BorderThickness = new Thickness(1),
+                Opacity = 0,
+                IsHitTestVisible = false,
+            };
+
+            // 高亮胶囊包住「图标 + 名称」本身，不再拉伸铺满整格（旧版高 114 DIU、内容只有约 71 DIU，又大又方）：
+            // 宽 ~8 个字宽（列距 134 时左右各留 ~15 DIU，相邻两格高亮之间隔 ~30 DIU），高按内容自适应并垂直居中。
+            double padH = iconSize * 0.16, padV = iconSize * 0.18;
+            double pillWidth = Math.Max(iconSize * 2.1, labelSize * 8.0);
+            double labelWidth = pillWidth - padH * 2;
 
             _icon = new Image
             {
                 Source = entry.Icon,
-                Width = IconSize,
-                Height = IconSize,
+                Width = iconSize,
+                Height = iconSize,
                 Stretch = Stretch.Uniform,
             };
             RenderOptions.SetBitmapScalingMode(_icon, BitmapScalingMode.HighQuality);
 
-            _label = new TextBlock
+            var label = new TextBlock
             {
                 Text = entry.Name,
                 Foreground = owner._text,
                 FontFamily = Font,
-                FontSize = 14,
+                FontSize = labelSize,
                 TextAlignment = TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = CellWidth - 24,
-                MaxHeight = 48, // 两行 13 DIU 的正文，留出下伸部（不然 "Tools" 会被切掉半截）
+                Width = labelWidth,
+                Margin = new Thickness(0, layout.LabelGap, 0, 0),
+            };
+            TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
+
+            // 图标 + 名称在胶囊里水平、垂直都居中
+            var stack = new StackPanel
+            {
                 VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(padH, padV, padH, padV),
             };
-            TextOptions.SetTextFormattingMode(_label, TextFormattingMode.Display);
-            // 不再给每个标签加 DropShadowEffect：28 个/页 × 软件光栅化，翻页时最贵的一笔。
-
-            _bubble = new SquircleSurface
-            {
-                Child = _label,
-                Radius = 7,
-                Padding = new Thickness(7, 2, 7, 3),
-                Margin = new Thickness(0, 7, 0, 0),
-                Background = Brushes.Transparent,
-                // 名字区固定成两行的高度：单行名字的格子如果只按自身高度居中，图标会被顶高一截
-                // （用户截图里 "LibreTV - 免费在线视频搜索与观看平台" 那一格比邻居高）。
-                // 定高之后所有格子的"图标 + 名字"总高一致，图标自然对齐在同一条线上。
-                MinHeight = 48,
-            };
-
-            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             stack.Children.Add(_icon);
-            stack.Children.Add(_bubble);
+            stack.Children.Add(label);
 
-            Root = new SquircleSurface
+            Root = new Grid
             {
-                Child = stack,
-                Radius = 14,
-                Padding = new Thickness(6),
-                Margin = new Thickness(3),
-                BorderThickness = new Thickness(1), // 常驻 1px：选中时不会因为加边框把图标挤动
-                BorderBrush = Brushes.Transparent,
-                Background = Brushes.Transparent,
-                };
-            Root.MouseEnter += (_, _) => owner.SetHover(Slot);
+                Width = pillWidth,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = PassThrough,   // 非 null 透明刷：胶囊区域始终可命中鼠标
+            };
+            Root.Children.Add(_hoverLayer);
+            Root.Children.Add(_selectLayer);
+            Root.Children.Add(stack);
+            Root.MouseEnter += (_, _) => owner.SetHover(ResultIndex);
             Root.MouseLeave += (_, _) => owner.SetHover(-1);
-            Root.MouseLeftButtonDown += (_, args) => args.Handled = true;
-            Root.MouseLeftButtonUp += (_, args) =>
+            // 双击才打开（用户 2026-12-28："双击图标才算打开 不要单击就能打开"）；第一次按下只吞掉事件
+            Root.MouseLeftButtonDown += (_, args) =>
             {
                 args.Handled = true;
-                owner.Select(owner._page * LaunchpadModel.PageSize + Slot);
-                owner.Launch(entry);
+                if (args.ClickCount == 2) owner.Launch(entry);
             };
             Root.MouseRightButtonUp += (_, args) =>
             {
                 args.Handled = true;
-                owner.Select(owner._page * LaunchpadModel.PageSize + Slot);
+                owner._selected = ResultIndex;
+                owner.ApplyStates();
                 owner.ShowMenu(entry);
             };
+
+            if (owner._tilesByEntry.TryGetValue(entry, out var tiles)) tiles.Add(this);
+            else owner._tilesByEntry[entry] = [this];
         }
 
         public LaunchpadEntry Entry { get; }
 
-        public SquircleSurface Root { get; }
+        /// <summary>这个格子在 <see cref="_results"/> 里的序号（同一应用出现在多段时，每格一个序号）。</summary>
+        public int ResultIndex { get; }
 
-        int Slot => (int)(Grid.GetColumn(Root) + Grid.GetRow(Root) * LaunchpadModel.Columns);
+        public Grid Root { get; }
 
         public void SetIcon(ImageSource? icon)
         {
             if (icon is not null) _icon.Source = icon;
         }
 
-        /// <summary>
-        /// 只画一层极淡的底（选中比悬停稍亮）+ 极细描边，名字始终是纯文字 —— macOS 的启动台没有
-        /// "名字药丸"，那玩意儿压在图标下面既挡邻居又显脏。
-        /// </summary>
         public void Apply(bool selected, bool hovered)
         {
-            Root.Background = selected ? _owner._tileSelected : hovered ? _owner._tileHover : Brushes.Transparent;
-            Root.BorderBrush = selected ? _owner._tileOutline : Brushes.Transparent;
-            _bubble.Background = Brushes.Transparent;
-            _label.Foreground = _owner._text;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            double hoverTo = hovered && !selected ? 1 : 0;
+            double selectTo = selected ? 1 : 0;
+            var hoverDur = TimeSpan.FromMilliseconds(hoverTo > 0 ? 150 : 190);
+            var selectDur = TimeSpan.FromMilliseconds(selectTo > 0 ? 150 : 190);
+            _hoverLayer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(hoverTo, hoverDur) { EasingFunction = ease });
+            _selectLayer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(selectTo, selectDur) { EasingFunction = ease });
+        }
+    }
+
+    // ───────────────────────── 投影窗口 ─────────────────────────
+
+    /// <summary>
+    /// 面板底下那圈柔和投影。单独一扇分层窗并设 <see cref="WS_EX_TRANSPARENT"/>：整扇窗对鼠标透明，
+    /// 点在投影带上等于点在桌面上。（不能靠 WM_NCHITTEST 回 HTTRANSPARENT —— 那只在本进程的窗口之间生效，
+    /// 透不到别的程序。）
+    /// </summary>
+    sealed class ShadowWindow : Window
+    {
+        public ShadowWindow(AppsPanelLayout layout, double peak)
+        {
+            Title = "WindowsDock Launchpad Shadow";
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = null;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Topmost = true;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = -32000;
+            Top = -32000;
+            Width = layout.Width + AppsPanelLayout.ShadowMargin * 2;
+            Height = layout.Height + AppsPanelLayout.ShadowMargin * 2;
+            Content = new SquircleShadow(AppsPanelLayout.ShadowMargin, layout.Radius,
+                AppsPanelLayout.ShadowExtent, AppsPanelLayout.ShadowDrop, peak);
+        }
+
+        public IntPtr Handle { get; private set; }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            Handle = new WindowInteropHelper(this).Handle;
+            long ex = (long)GetWindowLongPtr(Handle, GWL_EXSTYLE);
+            SetWindowLongPtr(Handle, GWL_EXSTYLE, (IntPtr)(ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+        }
+
+        /// <summary>贴着面板矩形放大一圈。</summary>
+        public void Place(RECT panel, double marginPx)
+        {
+            if (Handle == IntPtr.Zero) return;
+            int m = (int)Math.Round(marginPx);
+            SetWindowPos(Handle, IntPtr.Zero, panel.Left - m, panel.Top - m, panel.Width + 2 * m, panel.Height + 2 * m,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        }
+
+        public void PinTopmost()
+        {
+            if (Handle == IntPtr.Zero) return;
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 }
-
-/// <summary>
-/// 启动台底下那块磨砂：打开前抓一帧屏幕、缩小模糊一次当成壁纸（<see cref="ScreenFrost"/>），
-/// 上面盖一层 <see cref="GlassStyle.LaunchpadVeil"/> 的着色，把壁纸压暗/提亮到图标名字读得清的程度。
-/// 淡入淡出动画的是这一整层的透明度（壁纸和着色一起淡，只淡着色会闪）。
-/// </summary>
-internal sealed class LaunchpadGlass : AcrylicWindow   // 只用它的分层窗口骨架，不用 DWM 模糊
-{
-    /// <summary>真透明：不要 DWM 的 mica/acrylic 材料（在这台机器上它是一块不透明灰板）。</summary>
-    protected override bool UseSystemBackdrop => false;
-
-    readonly Border _tint;
-    readonly Image _veil = new() { Stretch = Stretch.Fill };
-    readonly Grid _layers = new() { ClipToBounds = true };
-
-    public LaunchpadGlass() : base(rounded: false)
-    {
-        Title = "MacDock Launchpad Glass";
-        // 打开前抓的一张屏幕 + 模糊一次（macOS 那种 vibrancy）：背后是真实桌面，零持续开销。
-        _tint = new Border();
-        _layers.Children.Add(_veil);
-        _layers.Children.Add(_tint);
-        Content = _layers;
-    }
-
-    /// <summary>设置"打开前那一帧屏幕"的模糊版；null 表示没抓到，退回纯半透明。</summary>
-    public void SetBackdrop(ImageSource? blurred)
-    {
-        _veil.Source = blurred;
-        _veil.Visibility = blurred is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        // 壁纸磨砂：系统模糊在这版 Windows 上几乎不透明，启动台若把桌面彻底盖死就失去了 macOS 的层次感。
-        // 不用系统的 accent 模糊：这台 Win11 上它渲染成一块不透明的灰板（就是"浅色启动台很丑"的根因）。
-        // 启动台本身就是分层窗口，靠 tint 的真透明即可。
-    }
-
-    public override void ApplyTheme()
-    {
-        ApplyGlassTheme(DWMWA_COLOR_NONE);
-        var brush = new SolidColorBrush(GlassStyle.LaunchpadVeil(Theme.IsDark));
-        brush.Freeze();
-        _tint.Background = brush;
-    }
-
-    public void FadeIn(int ms) => Fade(0, 1, ms);
-
-    /// <summary>Fades the whole glass, wallpaper layer included: cross-fading only the tint would flash.</summary>
-    public void Fade(double from, double to, int ms) => Fade(from, to, ms, new QuadraticEase { EasingMode = EasingMode.EaseOut });
-
-    /// <summary>带缓动的淡入淡出（内容窗口用同一组参数，两层完全同步）。</summary>
-    /// <summary>不做动画，直接把不透明度设成某个值。</summary>
-    public void SetOpacity(double value)
-    {
-        _layers.BeginAnimation(OpacityProperty, null);
-        _layers.Opacity = value;
-    }
-
-    public void Fade(double from, double to, int ms, System.Windows.Media.Animation.IEasingFunction ease)
-    {
-        _layers.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms))
-        {
-            EasingFunction = ease,
-        });
-    }
-}
-
 
 /// <summary>
 /// <c>--launchpad</c> 的进程外壳：只为一个窗口起一个 Application，窗口关掉进程就退出；

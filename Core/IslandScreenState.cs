@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 岛所在屏的“被最大化/贴靠窗口压住”判定。用户定案（2026-12-20）：
@@ -124,11 +124,11 @@ internal static class IslandScreenState
 
     static bool _isWindowArrangedMissing;
 
-    /// <summary>Windows 11 的贴靠标记；Win10 没有这个导出时静默当 false（只认最大化）。</summary>
+    /// <summary>Windows 11 的贴靠标记；Win10 没有这个导出时静默当 false（只认最大化）。设置窗口贴靠时也用它，别再抄一份。</summary>
     [DllImport("user32.dll")]
     static extern bool IsWindowArranged(IntPtr hwnd);
 
-    static bool SafeIsWindowArranged(IntPtr hwnd)
+    internal static bool SafeIsWindowArranged(IntPtr hwnd)
     {
         if (_isWindowArrangedMissing) return false;
         try

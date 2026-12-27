@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Media;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// The measured Apple Liquid Glass rim algorithm, shared by the Dock icons (<see cref="IconArt"/>) and the glass

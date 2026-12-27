@@ -1,7 +1,7 @@
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 前台窗口变化 / 窗口尺寸变化的即时通知（WinEvent 钩子）。

@@ -7,9 +7,9 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>设置页与自绘控件的调色板（深/浅主题一套；高对比度时改用系统色；圆角一律走 <see cref="Squircle"/>）。</summary>
 internal sealed class UiTheme
@@ -22,6 +22,8 @@ internal sealed class UiTheme
     public Brush FieldHover { get; }
     public Brush Border { get; }
     public Brush Divider { get; }
+    /// <summary>横向分隔线用：中间实、两端渐隐到透明（高对比度时退回 <see cref="Divider"/> 实线）。</summary>
+    public Brush DividerFade { get; }
     public Brush Text { get; }
     public Brush Muted { get; }
     public Brush Accent { get; }
@@ -55,6 +57,7 @@ internal sealed class UiTheme
             FieldPressed = SystemColors.ControlDarkBrush;
             Border = SystemColors.WindowTextBrush;
             Divider = SystemColors.WindowTextBrush;
+            DividerFade = Divider;
             Text = SystemColors.WindowTextBrush;
             Muted = SystemColors.GrayTextBrush;
             Accent = SystemColors.HighlightBrush;
@@ -79,6 +82,7 @@ internal sealed class UiTheme
         FieldPressed = Solid(dark ? 0xFF40404A : 0xFFDEDEE6);
         Border = Solid(dark ? 0xFF4E4E5A : 0xFFD0D0DA);
         Divider = Solid(dark ? 0xFF303037 : 0xFFEEEEF2);
+        DividerFade = Fade(dark ? 0xFF303037 : 0xFFEEEEF2);
         Text = Solid(dark ? 0xFFF4F4F6 : 0xFF1D1D20);
         Muted = Solid(dark ? 0xFFAEAEB8 : 0xFF5E5E68);
         Accent = Solid(dark ? 0xFF9384FF : 0xFF6B58E8);
@@ -98,6 +102,25 @@ internal sealed class UiTheme
     static Brush Solid(long argb)
     {
         var brush = new SolidColorBrush(Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb));
+        brush.Freeze();
+        return brush;
+    }
+
+    static Brush Fade(long argb)
+    {
+        byte a = (byte)(argb >> 24), r = (byte)(argb >> 16), g = (byte)(argb >> 8), b = (byte)argb;
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0, r, g, b), 0),
+                new GradientStop(Color.FromArgb(a, r, g, b), 0.12),
+                new GradientStop(Color.FromArgb(a, r, g, b), 0.88),
+                new GradientStop(Color.FromArgb(0, r, g, b), 1),
+            },
+        };
         brush.Freeze();
         return brush;
     }

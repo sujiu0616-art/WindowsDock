@@ -3,9 +3,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 统一「添加应用到启动台」对话框：
@@ -177,7 +177,7 @@ internal sealed class AddToLaunchpadDialog : Window
         inner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         inner.Children.Add(TitleBar());
-        var divider = new Border { Height = 1, Background = _theme.Divider };
+        var divider = new Border { Height = 1, Background = _theme.DividerFade };
         Grid.SetRow(divider, 1);
         inner.Children.Add(divider);
         Grid.SetRow(body, 2);

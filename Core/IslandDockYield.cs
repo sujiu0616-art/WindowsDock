@@ -1,6 +1,6 @@
 using System;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 顶部自动隐藏 Dock 与灵动岛共享顶边舞台时的垂直让位几何（纯函数，便于单测）。

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 汉字 → 拼音首字母：启动台的搜索要能用「wx」找到「微信」、「wyyy」找到「网易云音乐」。

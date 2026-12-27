@@ -4,11 +4,11 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 自绘的弹出菜单（Dock、启动台共用）。
@@ -33,7 +33,7 @@ internal sealed class PopMenu : IDisposable
         ResizeMode = ResizeMode.NoResize,
         Topmost = true,
         SizeToContent = SizeToContent.WidthAndHeight,
-        Title = "MacDock Menu",
+        Title = "WindowsDock Menu",
     };
 
     readonly SquircleSurface _card;
@@ -72,6 +72,8 @@ internal sealed class PopMenu : IDisposable
     public PopMenu()
     {
         bool dark = Theme.IsDark;
+        // 顶部不再画那条 1px 高光横线（用户 2026-12-28："右键图标出现的菜单栏顶部不要横线"），只留圆角描边
+        var content = new Grid { Children = { _rows } };
         _card = new SquircleSurface
         {
             Radius = 12,
@@ -79,21 +81,7 @@ internal sealed class PopMenu : IDisposable
             Padding = new Thickness(4),
             Background = Frozen(dark ? Color.FromArgb(0xF0, 0x18, 0x18, 0x1C) : Color.FromArgb(0xF2, 0xF7, 0xF7, 0xFA)),
             BorderBrush = Frozen(dark ? Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00)),
-            Child = new Grid
-            {
-                Children =
-                {
-                    _rows,
-                    new Border      // 上缘内侧高光：一条 1px 的亮线，玻璃感就靠它
-                    {
-                        Height = 1,
-                        VerticalAlignment = VerticalAlignment.Top,
-                        Margin = new Thickness(8, 1, 8, 0),
-                        Background = Frozen(dark ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)),
-                        IsHitTestVisible = false,
-                    },
-                },
-            },
+            Child = content,
         };
         _window.Content = _card;
         // 不用 MouseLeave 关菜单：WPF 会在窗口刚显示、指针还不在这块时发一次，菜单会自己秒关。
@@ -138,11 +126,30 @@ internal sealed class PopMenu : IDisposable
         var line = new Border
         {
             Height = 1,
-            Margin = new Thickness(9, 5, 9, 5),
-            Background = Frozen(Theme.IsDark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1A, 0x00, 0x00, 0x00)),
+            Margin = new Thickness(0, 5, 0, 5),
+            Background = FadeHorizontal(Theme.IsDark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1A, 0x00, 0x00, 0x00)),
             Tag = "sep",
         };
         _rows.Children.Add(line);
+    }
+
+    /// <summary>菜单内横线：中间实、两端渐隐到透明（用户 2026-12-28："其他地方的横线两边要渐变"）。</summary>
+    static Brush FadeHorizontal(Color color)
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 0),
+                new GradientStop(color, 0.12),
+                new GradientStop(color, 0.88),
+                new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1),
+            },
+        };
+        brush.Freeze();
+        return brush;
     }
 
     public void AddHeader(string text)

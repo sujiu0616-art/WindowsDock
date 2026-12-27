@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -7,12 +8,13 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using MacDock.Core;
+using WindowsDock.Core;
+using WindowsDock.Interop;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
-/// MacDock 设置窗口：单列分组列表（分组标题在容器外，白卡无描边，行间分隔线），
+/// WindowsDock 设置窗口：单列分组列表（分组标题在容器外，白卡无描边，行间分隔线），
 /// 所有圆角统一走 <see cref="Squircle"/>。改动在 40ms 防抖后应用（滑块拖动中 Dock 实时预览）；关闭时先落盘未应用的变化。
 /// </summary>
 internal sealed partial class SettingsWindow : Window
@@ -36,6 +38,11 @@ internal sealed partial class SettingsWindow : Window
     static string? _pendingFocus;
     bool _loading = true;
     bool _pendingApply;
+    readonly SquircleSurface _frame;
+    readonly SquircleShadow _shadow;
+    readonly DispatcherTimer _flatTimer;
+    bool _flat;              // 贴靠 / 最大化：卡片贴满预览区，不留阴影边（圆角照旧）
+    bool _flatCheckQueued;
 
     public SettingsWindow(DockSettings settings, Func<bool> apply, bool autoStart, Action<bool> setAutoStart,
         Action reopen, Action addApp, Action quit)
@@ -52,10 +59,15 @@ internal sealed partial class SettingsWindow : Window
         _subtle = _theme.Muted;
         _applyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         _applyTimer.Tick += (_, _) => FlushApply();
+        // 位置刚变时 WPF 还没更新 WindowState（WM_SIZE 在 WM_WINDOWPOSCHANGED 之后才派发）：延后到 Background 优先级再算，
+        // 200ms 后补一次。
+        _flatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _flatTimer.Tick += (_, _) => { _flatTimer.Stop(); UpdateFlat(); };
+        StateChanged += (_, _) => ScheduleFlat();
         Closed += (_, _) =>
         {
             _savedScrollOffset = _scroll.VerticalOffset;
-            if (WindowState == WindowState.Normal) _savedBounds = new Rect(Left, Top, Width, Height);
+            if (WindowState == WindowState.Normal) _savedBounds = RestorableBounds();
             // 正在下载更新时不取消：窗口关掉也让它下完并启动安装器；只是检查更新则取消。
             if (!_downloading) _updateCts?.Cancel();
             FlushApply();
@@ -211,6 +223,13 @@ internal sealed partial class SettingsWindow : Window
         };
         var gameModeSection = Section(Loc.T("Gaming"), gameModeRows);
 
+        // ── 启动台 ───────────────────────────────────────────
+        var launchpadSection = Section(Loc.T("Launchpad"),
+            BuildToggleRow(Loc.T("Show suggestions at the top"),
+                Loc.T("Keep the most used apps in a Suggestions row above the categories"),
+                _settings.LaunchpadSuggestions, v => _settings.LaunchpadSuggestions = v),
+            BuildCategoryOrderRow());
+
         // ── 系统 ─────────────────────────────────────────────
         var systemSection = Section(Loc.T("System"),
             BuildToggleRow(Loc.T("Start with Windows"),
@@ -222,6 +241,7 @@ internal sealed partial class SettingsWindow : Window
         content.Children.Add(dockSection);
         content.Children.Add(islandSection);
         content.Children.Add(gameModeSection);
+        content.Children.Add(launchpadSection);
         content.Children.Add(systemSection);
         content.Children.Add(AboutSection());
 
@@ -237,14 +257,15 @@ internal sealed partial class SettingsWindow : Window
             BorderBrush = _theme.Border,
             BorderThickness = new Thickness(1),
             Radius = 18,
-            Margin = new Thickness(18),
+            Margin = new Thickness(SnapFrame.CardMargin),
         };
+        _frame = frame;
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(BuildTitleBar());
-        var divider = new Border { Height = 1, Background = _theme.Divider };
+        var divider = new Border { Height = 1, Background = _theme.DividerFade };
         Grid.SetRow(divider, 1);
         layout.Children.Add(divider);
         Grid.SetRow(scroll, 2);
@@ -286,7 +307,8 @@ internal sealed partial class SettingsWindow : Window
         AddResizeGrips(layout);
         frame.Child = layout;
         var root = new Grid();
-        root.Children.Add(new SquircleShadow(18, 18, 13, 4, dark ? 0.72 : 0.30));
+        _shadow = new SquircleShadow(18, 18, 13, 4, dark ? 0.72 : 0.30);
+        root.Children.Add(_shadow);
         root.Children.Add(frame);
         Content = root;
 
@@ -318,13 +340,120 @@ internal sealed partial class SettingsWindow : Window
         base.OnSourceInitialized(e);
         _ownAppHandle = new WindowInteropHelper(this).Handle;
         WindowRules.RegisterOwnAppWindow(_ownAppHandle);
+        HwndSource.FromHwnd(_ownAppHandle)!.AddHook(WndProc);
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _flatTimer.Stop();
         WindowRules.UnregisterOwnAppWindow(_ownAppHandle);
         _ownAppHandle = IntPtr.Zero;
         base.OnClosed(e);
+    }
+
+    // ── 贴靠 / 最大化几何 ───────────────────────────────────
+    //
+    // 这扇窗没有标题栏却可以缩放，Windows 摆放它时仍按“带标准边框的窗口”算：最大化时矩形是整块显示器四边各多一截
+    // 隐形边框（连任务栏一起盖住），贴靠时矩形是预览区那块，可卡片四周还留着阴影边。几何对账的纯计算在
+    // Core/SnapFrame.cs，这里只负责接消息和改卡片留白。
+    // 钩子顺序：HwndSource.AddHook 是插到最前面的，这里挂的钩子比 WPF 自己的先收到消息，别把 handled 置 true。
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        switch (msg)
+        {
+            case NativeMethods.WM_WINDOWPOSCHANGING when lParam != IntPtr.Zero:
+                FitMaximize(lParam);
+                break;
+            case NativeMethods.WM_WINDOWPOSCHANGED:
+                ScheduleFlat();
+                break;
+            case NativeMethods.WM_SETTINGCHANGE when (int)wParam == NativeMethods.SPI_SETWORKAREA:
+                ScheduleFlat();   // 任务栏 / Dock 的占位变了，工作区跟着变
+                break;
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 最大化时 Windows 把无标题栏窗口铺满整块显示器（连任务栏和 Dock 一起盖住）；提议矩形一旦长这样，就改成工作区——
+    /// 和带标题栏的窗口最大化后一样，也和“最大化”的贴靠预览重合。不用 WM_GETMINMAXINFO：那条给的是可见框架的尺寸，
+    /// 系统还会按 WS_THICKFRAME 把窗口矩形往外再放大一圈边框；直接改 WINDOWPOS 才能把矩形本身钉在工作区上。
+    /// </summary>
+    void FitMaximize(IntPtr lParam)
+    {
+        var pos = Marshal.PtrToStructure<NativeMethods.WINDOWPOS>(lParam);
+        // 只动 z 序、只改位置或只改尺寸的调用，WINDOWPOS 里另一半坐标是旧值，不碰。
+        if ((pos.flags & (NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE)) != 0) return;
+        var display = Displays.FromWindow(pos.hwnd);
+        var proposal = new RECT(pos.x, pos.y, pos.x + pos.cx, pos.y + pos.cy);
+        if (!SnapFrame.LooksLikeMonitorWide(proposal, display.Bounds)) return;
+        pos.x = display.Work.Left;
+        pos.y = display.Work.Top;
+        pos.cx = display.Work.Width;
+        pos.cy = display.Work.Height;
+        Marshal.StructureToPtr(pos, lParam, false);
+    }
+
+    void ScheduleFlat()
+    {
+        if (_ownAppHandle == IntPtr.Zero) return;
+        _flatTimer.Stop();
+        _flatTimer.Start();
+        if (_flatCheckQueued) return;
+        _flatCheckQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _flatCheckQueued = false;
+            UpdateFlat();
+        }));
+    }
+
+    /// <summary>
+    /// 贴靠 / 最大化期间卡片贴满“窗口矩形 ∩ 工作区”（= 贴靠预览那块），不留阴影边，圆角照旧（用户：“圆角没了兄弟”）；
+    /// 回到普通窗口恢复 18 DIU 留白。只认几何（矩形至少两条边贴着工作区），不看 IsWindowArranged：
+    /// 从贴靠拖走时那个标记晚一拍才清，期间卡片会先缩后放跳一下（2026-12-27 日志里看到两次）。
+    /// </summary>
+    void UpdateFlat()
+    {
+        if (_ownAppHandle == IntPtr.Zero || WindowState == WindowState.Minimized) return;
+        var display = Displays.FromWindow(_ownAppHandle);
+        if (!NativeMethods.GetWindowRect(_ownAppHandle, out var rect)) return;
+        double scale = DpiScale();
+        bool flat = WindowState == WindowState.Maximized
+                    || SnapFrame.LooksSnapped(rect, display.Work, SnapFrame.FrameTolerance(scale));
+        if (flat != _flat)
+        {
+            _flat = flat;
+            _shadow.Visibility = flat ? Visibility.Collapsed : Visibility.Visible;
+            Log.Info($"Settings: card {(flat ? "flush" : "floating")} rect={rect} work={display.Work}");
+        }
+        var margin = flat ? SnapFrame.FlatMargin(rect, display.Work, scale) : new Thickness(SnapFrame.CardMargin);
+        if (_frame.Margin != margin) _frame.Margin = margin;
+    }
+
+    double DpiScale()
+    {
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        return scale > 0 && !double.IsNaN(scale) ? scale : 1;
+    }
+
+    /// <summary>
+    /// 下次打开时恢复的普通位置和尺寸（DIU）。贴靠状态下关窗要记贴靠前的位置，不然下次打开会以贴靠时的尺寸出现；
+    /// Windows 的 rcNormalPosition 存的就是它，用的是工作区坐标，要加回工作区相对显示器的偏移。
+    /// </summary>
+    Rect RestorableBounds()
+    {
+        var current = new Rect(Left, Top, Width, Height);
+        if (_ownAppHandle == IntPtr.Zero || !IslandScreenState.SafeIsWindowArranged(_ownAppHandle)) return current;
+        var placement = new NativeMethods.WINDOWPLACEMENT { length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>() };
+        if (!NativeMethods.GetWindowPlacement(_ownAppHandle, ref placement)) return current;
+        var r = placement.rcNormalPosition;
+        if (r.Width <= 0 || r.Height <= 0) return current;
+        var display = Displays.FromWindow(_ownAppHandle);
+        double scale = DpiScale();
+        return new Rect((r.Left + display.Work.Left - display.Bounds.Left) / scale,
+            (r.Top + display.Work.Top - display.Bounds.Top) / scale, r.Width / scale, r.Height / scale);
     }
 
     /// <summary>“跟随系统”时 Windows 切换深浅色：Dock 刷新后通知设置窗重建，保留位置/滚动/焦点。</summary>
@@ -471,8 +600,7 @@ internal sealed partial class SettingsWindow : Window
                 body.Children.Add(new Border
                 {
                     Height = 1,
-                    Background = _theme.Divider,
-                    Margin = new Thickness(16, 0, 16, 0),
+                    Background = _theme.DividerFade,
                 });
             }
         }
@@ -719,6 +847,158 @@ internal sealed partial class SettingsWindow : Window
             if (!_loading && combo.SelectedIndex >= 0) onPick(combo.SelectedIndex);
         };
         return ControlRow(left, combo);
+    }
+
+    /// <summary>
+    /// 启动台分类顺序编辑器（用户 2026-12-27 加；2026-12-28 改成拖动排序）：每行一个分类，按住上下拖，
+    /// 其他行实时让位，松手后写进 <see cref="DockSettings.LaunchpadCategoryOrder"/>。
+    /// 「建议」固定在最上方，不参与这个列表。
+    /// </summary>
+    FrameworkElement BuildCategoryOrderRow()
+    {
+        const double rowHeight = 36, rowGap = 2, step = rowHeight + rowGap;
+        var stack = new StackPanel { Margin = new Thickness(16, 12, 16, 12) };
+        stack.Children.Add(LabelStack(Loc.T("Category order"),
+            Loc.T("Drag a category up or down to change its order in the Launchpad. Suggestions stay at the top."),
+            _font, _text, _subtle));
+        var list = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Background = Brushes.Transparent };
+        stack.Children.Add(list);
+
+        var order = new List<AppCategory>();
+        var rows = new List<Grid>();
+        int dragIndex = -1, targetIndex = -1;
+        double startY = 0;
+        bool moved = false;
+
+        void ClearOffsets()
+        {
+            foreach (var row in rows)
+            {
+                if (row.RenderTransform is TranslateTransform offset) offset.Y = 0;
+                row.Background = Brushes.Transparent;
+                row.Opacity = 1;
+                Panel.SetZIndex(row, 0);
+            }
+        }
+
+        void Finish(bool commit)
+        {
+            if (dragIndex < 0) return;
+            int from = dragIndex, to = targetIndex < 0 ? dragIndex : targetIndex;
+            bool didMove = moved && commit && to != from;
+            dragIndex = -1;
+            targetIndex = -1;
+            moved = false;
+            ClearOffsets();
+            if (!didMove) return;
+            var item = order[from];
+            order.RemoveAt(from);
+            order.Insert(Math.Clamp(to, 0, order.Count), item);
+            _settings.LaunchpadCategoryOrder = order.Select(AppCategories.Key).ToList();
+            ApplyNow();
+            Build();
+        }
+
+        void Build()
+        {
+            list.Children.Clear();
+            rows.Clear();
+            order.Clear();
+            order.AddRange(AppCategories.Order(_settings.LaunchpadCategoryOrder));
+            for (int i = 0; i < order.Count; i++)
+            {
+                var row = BuildOrderRow(order[i], i);
+                rows.Add(row);
+                list.Children.Add(row);
+            }
+        }
+
+        Grid BuildOrderRow(AppCategory category, int index)
+        {
+            var offset = new TranslateTransform();
+            var row = new Grid
+            {
+                Height = rowHeight,
+                Margin = new Thickness(0, rowGap / 2, 0, rowGap / 2),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.SizeAll,
+                RenderTransform = offset,
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var name = new TextBlock
+            {
+                Text = AppCategories.DisplayName(category),
+                FontFamily = _font,
+                FontSize = 14,
+                Foreground = _text,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Typo.Crisp(name);
+            row.Children.Add(name);
+            var handle = new TextBlock
+            {
+                Text = "\uE700", // Segoe Fluent Icons：拖动手柄（三横线）
+                FontFamily = Typo.Icons,
+                FontSize = 12,
+                Foreground = _theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.7,
+                Margin = new Thickness(8, 0, 6, 0),
+            };
+            Grid.SetColumn(handle, 1);
+            row.Children.Add(handle);
+            AutomationProperties.SetName(row, AppCategories.DisplayName(category));
+
+            row.MouseLeftButtonDown += (_, e) =>
+            {
+                if (dragIndex >= 0) return;
+                dragIndex = index;
+                targetIndex = index;
+                startY = e.GetPosition(list).Y;
+                moved = false;
+                row.CaptureMouse();
+                e.Handled = true;
+            };
+            row.MouseMove += (_, e) =>
+            {
+                if (dragIndex != index || !row.IsMouseCaptured) return;
+                double y = e.GetPosition(list).Y;
+                if (!moved && Math.Abs(y - startY) < 4) return;   // 阈值：手抖不算拖动
+                moved = true;
+                int target = Math.Clamp((int)Math.Floor(y / step), 0, order.Count - 1);
+                targetIndex = target;
+                // 被拖的行跟着鼠标走；中间的行按拖动方向让出一个位置
+                offset.Y = y - startY;
+                row.Background = _theme.RowHover;
+                row.Opacity = 0.92;
+                Panel.SetZIndex(row, 10);
+                for (int k = 0; k < rows.Count; k++)
+                {
+                    if (k == index) continue;
+                    var other = (TranslateTransform)rows[k].RenderTransform;
+                    if (target > index && k > index && k <= target) other.Y = -step;
+                    else if (target < index && k >= target && k < index) other.Y = step;
+                    else other.Y = 0;
+                }
+            };
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                if (dragIndex != index) return;
+                e.Handled = true;
+                row.ReleaseMouseCapture();
+                Finish(commit: true);
+            };
+            row.LostMouseCapture += (_, _) =>
+            {
+                if (dragIndex != index) return;
+                Finish(commit: true);
+            };
+            return row;
+        }
+
+        Build();
+        return stack;
     }
 
     UIElement BuildIslandPositionRow()

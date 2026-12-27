@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Interop;
+namespace WindowsDock.Interop;
 
 internal static partial class NativeMethods
 {
@@ -15,4 +15,24 @@ internal static partial class NativeMethods
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
     public const int WM_WINDOWPOSCHANGING = 0x0046;
+    public const int SPI_SETWORKAREA = 0x002F;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WINDOWPOS
+    {
+        public IntPtr hwnd, hwndInsertAfter;
+        public int x, y, cx, cy;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WINDOWPLACEMENT
+    {
+        public int length, flags, showCmd;
+        public POINT ptMinPosition, ptMaxPosition;
+        public RECT rcNormalPosition;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT placement);
 }

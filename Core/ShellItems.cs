@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>Names and high-resolution icons for anything the shell can parse: files, shortcuts, folders, Store apps.</summary>
 internal static class ShellItems

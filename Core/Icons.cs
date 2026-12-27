@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 图标缓存：同一个目标只解一次 shell 图标。

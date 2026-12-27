@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 逐应用的设置动作：图标样式 / 自定义图标 / 登录时启动 / 以管理员身份运行。
@@ -26,6 +26,10 @@ internal static class AppOverrides
     /// <summary>点这个应用的图标时始终以管理员身份启动（UAC 会弹一次确认）。</summary>
     public static void SetRunAsAdmin(string target, bool on) =>
         Set(target, entry => entry.RunAsAdmin = on);
+
+    /// <summary>启动台里手动指定分类（null = 回到自动）。</summary>
+    public static void SetCategory(string target, string? key) =>
+        Set(target, entry => entry.Category = string.IsNullOrWhiteSpace(key) ? null : key);
 
     /// <summary>删掉这条应用的设置。</summary>
     public static void Remove(string target)

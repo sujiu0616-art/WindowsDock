@@ -1,9 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// What makes two windows / shortcuts "the same app", the way the taskbar groups them:

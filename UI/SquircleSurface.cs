@@ -1,9 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 带连续圆角（<see cref="Squircle"/>）的 <see cref="Border"/> 替代品。

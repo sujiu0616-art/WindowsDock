@@ -1,7 +1,7 @@
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 窗口 z 序变化（EVENT_OBJECT_REORDER）的即时通知。

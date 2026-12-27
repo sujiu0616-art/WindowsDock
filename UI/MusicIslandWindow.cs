@@ -7,12 +7,12 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 using ShapeRectangle = System.Windows.Shapes.Rectangle;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// Generic now-playing pill. One layered WPF window draws BOTH the glass (same GlassStyle as the
@@ -166,7 +166,7 @@ internal sealed class MusicIslandWindow : Window
     public MusicIslandWindow(SmtcMediaService media)
     {
         _media = media;
-        Title = "MacDock Music Island";
+        Title = "WindowsDock Music Island";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -1448,7 +1448,7 @@ internal sealed class MusicIslandWindow : Window
         uint self = (uint)Environment.ProcessId;
         // 只看岛所在那块显示器上的置顶窗口：别的屏上的置顶工具不该让岛每次都抬一遍并写日志。
         var bounds = _display.Bounds;
-        for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
+        for (var h = WindowsDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = WindowsDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
         {
             if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) continue;
             if (((long)GetWindowLongPtr(h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;

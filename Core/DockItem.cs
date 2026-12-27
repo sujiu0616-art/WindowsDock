@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Windows.Media;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal enum DockItemKind { App, Separator }
 
@@ -123,7 +123,7 @@ internal sealed class DockItem
     public bool IsTrash { get; }
     /// <summary>点它时以管理员身份启动（应用级设置优先，见构造函数的 <c>app</c> 参数）。</summary>
     public bool RunAsAdmin { get; }
-    /// <summary>登录时（MacDock 自启动）把这个应用拉起来，跟它是否固定在 Dock 里无关。</summary>
+    /// <summary>登录时（WindowsDock 自启动）把这个应用拉起来，跟它是否固定在 Dock 里无关。</summary>
     public bool OpenAtStart { get; }
     public DockItemConfig Config { get; }
     public AppIdentity Identity { get; }

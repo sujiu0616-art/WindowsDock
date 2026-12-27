@@ -1,7 +1,7 @@
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// "这个窗口的矩形算不算盖满了整块屏幕"——全屏判定的几何部分，纯函数，方便单测。

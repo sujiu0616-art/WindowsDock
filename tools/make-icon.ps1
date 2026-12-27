@@ -1,11 +1,10 @@
-# Renders the Gravitone icon from art/icon.svg (large sizes) and art/icon-small.svg (16-32 px, simpler and bolder)
-# with headless Chrome, then writes Gravitone.ico (PNG-compressed entries) and the PNGs used by the docs and the installer.
+# Renders the WindowsDock icon (art\icon.svg, the single 1024 px artboard) with headless Chrome and writes
+# WindowsDock.ico (PNG-compressed frames 16..256 px) and WindowsDock-toast.png (the 256 px image the notification card embeds).
+# All outlines come from Core\Squircle.cs and all rim colours from Core\RimStroke.cs (see art\icon.vectorcraft).
 param([string]$Chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe')
 $ErrorActionPreference = 'Stop'
-# Chrome reports on stderr even when it succeeds: native stderr must not count as an error here.
-$PSNativeCommandUseErrorActionPreference = $false
 $root = Resolve-Path "$PSScriptRoot\.."
-$work = Join-Path ([IO.Path]::GetTempPath()) 'gravitone-icon'
+$work = Join-Path ([IO.Path]::GetTempPath()) 'windowsdock-icon'
 New-Item -ItemType Directory -Force $work | Out-Null
 Add-Type -AssemblyName System.Drawing
 
@@ -13,16 +12,11 @@ function Render([string]$Svg, [int]$Size, [string]$Out) {
     $html = Join-Path $work "render-$Size.html"
     $svgUrl = 'file:///' + ((Join-Path $root $Svg) -replace '\\', '/')
     Set-Content $html "<!doctype html><html><head><style>html,body{margin:0;background:transparent}img{display:block;width:${Size}px;height:${Size}px}</style></head><body><img src='$svgUrl'></body></html>" -Encoding utf8
-    & $Chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --default-background-color=00000000 `
-        "--window-size=$Size,$Size" --virtual-time-budget=3000 "--screenshot=$Out" ("file:///" + ($html -replace '\\', '/')) 2>$null | Out-Null
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & $Chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --default-background-color=00000000 "--window-size=${Size},${Size}" --virtual-time-budget=3000 "--screenshot=${Out}" ("file:///" + ($html -replace '\\', '/')) 2>$null | Out-Null
+    $ErrorActionPreference = $oldEap
     if (-not (Test-Path $Out)) { throw "render failed: $Out" }
 }
-
-# 512 px master (a larger headless window crops the page), then every size downscaled from it (sharper than letting the browser render tiny SVGs).
-$master = Join-Path $work 'master-512.png'
-$masterSmall = Join-Path $work 'master-small-512.png'
-Render 'art\icon.svg' 512 $master
-Render 'art\icon-small.svg' 512 $masterSmall
 
 function Scale([string]$Src, [int]$Size) {
     $img = [System.Drawing.Image]::FromFile($Src)
@@ -34,16 +28,20 @@ function Scale([string]$Src, [int]$Size) {
     return $bmp
 }
 
+$master = Join-Path $work 'master-1024.png'
+Render 'art\icon.svg' 1024 $master
+
 $sizes = 16, 20, 24, 32, 40, 48, 64, 96, 128, 256
 $pngs = foreach ($n in $sizes) {
-    $bmp = Scale ($(if ($n -le 32) { $masterSmall } else { $master })) $n
+    $bmp = Scale $master $n
     $ms = New-Object System.IO.MemoryStream
-    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
     , $ms.ToArray()
 }
 
 # ICO: header, one directory entry per image, then the PNG data.
-$ico = Join-Path $root 'Gravitone.ico'
+$ico = Join-Path $root 'WindowsDock.ico'
 $fs = [System.IO.File]::Create($ico)
 $w = New-Object System.IO.BinaryWriter $fs
 $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$sizes.Count)
@@ -58,10 +56,10 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 foreach ($p in $pngs) { $w.Write($p) }
 $w.Close()
 
-# PNGs for the docs, the site and the installer.
-$assets = Join-Path $root 'docs\assets'
-Copy-Item $master (Join-Path $assets 'icon-512.png') -Force
-foreach ($n in 256, 128) { $b = Scale $master $n; $b.Save((Join-Path $assets "icon-$n.png"), [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose() }
-$b = Scale $masterSmall 64; $b.Save((Join-Path $assets 'logo.png'), [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
-Copy-Item $ico (Join-Path $assets 'Gravitone.ico') -Force
-"{0}: {1:N0} KB" -f $ico, ((Get-Item $ico).Length / 1KB)
+# 256 px notification card image (Core\DndNotifier embeds it as WindowsDock.ToastIcon.png).
+$toast = Scale $master 256
+$toast.Save((Join-Path $root 'WindowsDock-toast.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$toast.Dispose()
+
+'{0}: {1:N0} KB' -f $ico, ((Get-Item $ico).Length / 1KB)
+'toast: {0:N0} KB' -f ((Get-Item (Join-Path $root 'WindowsDock-toast.png')).Length / 1KB)

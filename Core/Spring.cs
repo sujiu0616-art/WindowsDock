@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// A critically/under-damped spring in the style of Apple's fluid-interface model:

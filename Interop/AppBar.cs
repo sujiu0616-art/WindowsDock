@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using MacDock.Core;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Interop;
+namespace WindowsDock.Interop;
 
 /// <summary>
 /// Registers the dock as a shell app bar, so maximized windows stop above it (like the macOS Dock)
@@ -19,7 +19,7 @@ internal sealed class AppBar : IDisposable
     public AppBar(IntPtr hwnd)
     {
         _hwnd = hwnd;
-        CallbackMessage = RegisterWindowMessage("MacDock.AppBarMessage");
+        CallbackMessage = RegisterWindowMessage("WindowsDock.AppBarMessage");
     }
 
     public uint CallbackMessage { get; }

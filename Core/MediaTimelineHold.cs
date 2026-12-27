@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// Players frequently omit or briefly clear their SMTC timeline while moving to the next song.

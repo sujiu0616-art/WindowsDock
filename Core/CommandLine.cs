@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
-using static MacDock.Interop.NativeMethods;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// The commands the installer, the uninstaller and the CI use. None of them opens a window, so they are safe to run
@@ -13,9 +13,9 @@ namespace MacDock.Core;
 internal static class CommandLine
 {
     /// <summary>Message the running dock answers by quitting normally (app bar and hooks released).</summary>
-    public const string QuitMessageName = "MacDock.Quit";
+    public const string QuitMessageName = "WindowsDock.Quit";
     /// <summary>Broadcast after the config changed on disk so a running dock can pick it up.</summary>
-    public const string ReloadMessageName = "MacDock.ReloadConfig";
+    public const string ReloadMessageName = "WindowsDock.ReloadConfig";
 
     [DllImport("kernel32.dll")]
     static extern bool AttachConsole(int processId);
@@ -64,31 +64,13 @@ internal static class CommandLine
                 return IconPreview.Run(args.Skip(1).ToList());
             case "--export-icon-library":
                 // 调 IconArt / 默认图标样式后重新导出内置图标库（见 Core/IconLibrary.cs）
-                return IconLibrary.Export(args.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "MacDock-icon-library")) == 0 ? 0 : 1;
-            case "--pin-new-file":
-                return PinNewFile();
+                return IconLibrary.Export(args.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "WindowsDock-icon-library")) == 0 ? 0 : 1;
             case "--version":
                 Print(Version);
                 return 0;
             default:
                 return null;
         }
-    }
-
-    /// <summary>Optional installer task: best-effort Pin to Start, with a manual fallback when Windows refuses.</summary>
-    static int PinNewFile()
-    {
-        bool ok = StartMenuPin.TryPinNewFile(out string detail);
-        Log.Info("Start menu pin: " + (ok ? "ok" : "not completed") + " - " + detail);
-        if (!ok)
-        {
-            System.Windows.MessageBox.Show(
-                "Windows 11 不允许安装程序静默固定第三方磁贴，本次自动固定未完成。\n\n" +
-                "请打开开始菜单，搜索“新建文件”，右键它并选择“固定到开始屏幕”。\n只需手动确认一次。\n\n" +
-                "详情：" + detail,
-                "MacDock 新建文件", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
-        }
-        return ok ? 0 : 1;
     }
 
     public static string Version => AppInfo.Version;
@@ -303,7 +285,7 @@ internal static class CommandLine
 
     /// <summary>
     /// Asks a running dock to quit and waits for it to be gone.
-    /// 只认拥有标题为 MacDock 的顶层窗口的进程（Dock 主窗口）：--new-file / --launchpad 等
+    /// 只认拥有标题为 WindowsDock 的顶层窗口的进程（Dock 主窗口）：--launchpad 等
     /// 辅助进程不会被误杀；没有 Dock 窗口就什么都不做。
     /// </summary>
     static void Quit()

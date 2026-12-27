@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Interop;
+namespace WindowsDock.Interop;
 
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 internal struct MONITORINFOEX

@@ -9,7 +9,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 网页应用：添加到启动台时保存 名称 + 网址，首次添加联网抓一次网站图标并缓存；
@@ -31,7 +31,7 @@ internal static class WebApps
         };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 MacDock");
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 WindowsDock");
         return client;
     }
 

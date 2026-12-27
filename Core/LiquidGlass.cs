@@ -1,7 +1,7 @@
 using System.Buffers;
-using MacDock.Interop;
+using WindowsDock.Interop;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// The "liquid" half of the hybrid glass (2026-12-19): the pixel maths for the still copy of the backdrop that the ink

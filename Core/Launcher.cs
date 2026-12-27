@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>Result of one launch attempt: lets the Dock stop its launch bounce for the right reason.</summary>
 internal readonly record struct LaunchResult(bool Started, bool Surfaced, int ProcessId, LaunchJob? Job = null)
@@ -85,8 +85,9 @@ internal static class Launcher
                 job = LaunchJob.TryAttach(info.hProcess);
                 try { pid = (int)GetProcessId(info.hProcess); }
                 catch (Exception) { pid = 0; }
-                MacDock.Interop.NativeMethods.CloseHandle(info.hProcess);
+                WindowsDock.Interop.NativeMethods.CloseHandle(info.hProcess);
             }
+            CountUse(item);
             return new LaunchResult(true, false, pid, job);
         }
         int error = Marshal.GetLastWin32Error();
@@ -109,6 +110,12 @@ internal static class Launcher
         return Environment.ExpandEnvironmentVariables(item.Target);
     }
 
+    /// <summary>启动成功后记一次使用（应用面板"建议"行的数据来源）；文件夹不是应用，不记。</summary>
+    static void CountUse(DockItem item)
+    {
+        if (!item.IsFolder) LaunchStats.Note(item.Target);
+    }
+
     /// <summary>
     /// 启动器在 manifest 里要求管理员权限的目标（无畏契约登录器、燕云 launcher 都是）。
     /// 这类 exe 走 <c>UseShellExecute=false</c> 的 CreateProcess 会直接抛 740，
@@ -127,7 +134,10 @@ internal static class Launcher
             // 已经是"进程在、窗口藏着"的状态（缩到托盘的客户端、Task Manager 的「最小化时隐藏」）：
             // 先把隐藏窗口叫回来，别去起第二个实例（单实例程序会立刻自己退出，看着像点了没反应）。
             if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && WindowActions.SurfaceHiddenWindows(target))
+            {
+                CountUse(item);   // 把已有窗口叫回来也算用了一次（建议行的数据来源）
                 return LaunchResult.AlreadySurfaced;
+            }
             // 已知要提权：直接交给 shell 弹 UAC，省掉一次注定失败的 CreateProcess。
             if (NeedsElevation.Contains(target))
                 return LaunchAsAdmin(item, owner);
@@ -189,6 +199,7 @@ internal static class Launcher
                 }
                 AfterLaunch(item, target, started);
             }
+            CountUse(item);
             return new LaunchResult(true, false, pid, job);
         }
         catch (Exception ex)

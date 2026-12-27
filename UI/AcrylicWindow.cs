@@ -3,11 +3,11 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// A non-layered, never-activated window with the real Windows 11 acrylic backdrop from DWM

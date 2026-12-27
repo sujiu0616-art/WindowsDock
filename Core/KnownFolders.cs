@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal static class KnownFolders
 {

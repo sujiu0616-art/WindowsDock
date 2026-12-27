@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
-using MacDock.Interop;
+using WindowsDock.Interop;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal readonly record struct RecentItem(string Name, string Path);
 

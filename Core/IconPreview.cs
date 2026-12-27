@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 离屏渲染图标预览：<c>--icon-preview TARGET [TARGET…] [--style white] [--out DIR]</c>。
@@ -43,7 +43,7 @@ internal static class IconPreview
             Out("usage: --icon-preview TARGET [TARGET…] [--style white|dark|fill|raw|#RRGGBB[:ratio]] [--out DIR]");
             return 2;
         }
-        outDir ??= Path.Combine(Path.GetTempPath(), "MacDock-icon-preview");
+        outDir ??= Path.Combine(Path.GetTempPath(), "WindowsDock-icon-preview");
         Directory.CreateDirectory(outDir);
 
         var rendered = new List<(string Name, BitmapSource? Icon)>();

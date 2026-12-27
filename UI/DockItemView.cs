@@ -2,9 +2,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// The visuals of one dock entry: the icon, the pressed shade and the running-app dot,

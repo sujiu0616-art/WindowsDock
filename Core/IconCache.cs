@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 图标缓存（磁盘）。启动台每次打开都要摆 80 多个图标，每个都要过一遍 shell 的 COM 取图 + 重新
@@ -20,7 +20,7 @@ internal static class IconCache
     /// 图标加工规则的版本号，进缓存键。改了 <see cref="IconArt"/> 的底板规则 / 尺寸算法就 +1，
     /// 旧缓存自动失效 —— 否则升级后屏幕上还是老图（测试里就撞上过：缓存里是上一版的渲染）。
     /// </summary>
-    public const int Version = 15;
+    public const int Version = 17;
 
     static string Folder => Path.Combine(AppPaths.Home, "icon-cache");
 

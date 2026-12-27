@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows.Media;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 启动台里的一个应用：开始菜单里的那条快捷方式、它的图标、以及搜索要比对的几串文字。
@@ -66,6 +66,12 @@ internal sealed class LaunchpadEntry
     public ImageSource? Icon { get; set; }
 
     /// <summary>
+    /// 自动分类（右键里手动改过的优先）。由 <see cref="AppCategories.Assign"/> 在后台线程填；
+    /// 没填过之前是 <see cref="AppCategory.Other"/>。
+    /// </summary>
+    public AppCategory Category { get; set; } = AppCategory.Other;
+
+    /// <summary>
     /// 搜索是否命中。三条路子，任一命中即可：名称包含、名称子序列、首字母（前缀优先，也允许出现在中间，
     /// 这样 "yyy" 也能找到「网易云音乐」）。
     /// </summary>
@@ -110,9 +116,7 @@ internal sealed class LaunchpadEntry
 /// </summary>
 internal static class LaunchpadModel
 {
-    public const int Columns = 7;
-    public const int Rows = 4;
-    public const int PageSize = Columns * Rows;
+    // 一行几格随屏幕宽度变（5–8 列），见 AppsPanelLayout；应用按分类分段连续滚动，不分页。
 
     /// <summary>名字里带这些词的条目不是应用（卸载、帮助、官网、许可证、更新器……）。</summary>
     static readonly string[] NoiseWords =
@@ -174,6 +178,9 @@ internal static class LaunchpadModel
         "LibreOffice Impress",
         "LibreOffice Math",
         "LibreOffice Writer",
+        // 单击以执行（Click to Do）：系统截图/选字 AI 浮层的入口，不是拿来启动的应用（用户 2026-12-27 要求排除）
+        "单击以执行",
+        "Click to Do",
     };
 
     /// <summary>
@@ -184,6 +191,15 @@ internal static class LaunchpadModel
         @"^(IDLE\s*\(Python[^)]*\)|Python\s+\d+(?:\.\d+)*(?:\s+Module\s+Docs)?|LibreOffice(?:\s*[\(（].*[\)）])?)$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase |
         System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// 指向 WindowsDock.exe 自身的快捷方式不进启动台：启动台是给别的应用用的。
+    /// 老版本装过「新建文件」（--new-file）开始菜单/Win+X 快捷方式，升级后卸载前可能还留在机器上，
+    /// 不能让它以一个「新建文件」图标冒出来（用户 2026-12-27："这个要删了"）。
+    /// </summary>
+    static bool IsSelfExe(string? target) =>
+        !string.IsNullOrWhiteSpace(target)
+        && System.IO.Path.GetFileName(target).Equals("WindowsDock.exe", StringComparison.OrdinalIgnoreCase);
 
     static bool IsHiddenName(string name) =>
         HiddenNames.Contains(name) || HiddenPattern.IsMatch(name);
@@ -222,8 +238,14 @@ internal static class LaunchpadModel
             foreach (var row in rows)
             {
                 if (string.IsNullOrEmpty(row.Shortcut) || string.IsNullOrEmpty(row.Name)) continue;
+                if (IsSelfExe(row.Target)) continue;           // 缓存里的旧 WindowsDock 自带入口也不再显示
+                if (IsHiddenName(row.Name)) continue;          // 隐性名单（含后加的排除项）在旧缓存里也要生效
+                if (row.Shortcut.StartsWith(ShellItems.AppsFolder, StringComparison.OrdinalIgnoreCase)
+                    && IsPackagedWrapper(row.Shortcut[ShellItems.AppsFolder.Length..])) continue;
                 if (!StillInstalled(row.Shortcut)) continue;   // 卸载掉的程序不留
-                list.Add(new LaunchpadEntry(row.Name, row.Shortcut, row.Target));
+                var clean = Clean(row.Name);
+                if (clean.Length == 0) continue;
+                list.Add(new LaunchpadEntry(clean, row.Shortcut, row.Target));
             }
             return list.Count > 0 ? LaunchpadPins.Merge(list, fast: true) : null;
         }
@@ -286,7 +308,7 @@ internal static class LaunchpadModel
     public static List<LaunchpadEntry> Scan()
     {
         var byTarget = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
-        int considered = 0, skippedDistro = 0, skippedNoise = 0, skippedNotApp = 0, skippedSystem = 0, merged = 0, skippedHidden = 0;
+        int considered = 0, skippedDistro = 0, skippedNoise = 0, skippedNotApp = 0, skippedSystem = 0, skippedSelf = 0, merged = 0, skippedHidden = 0;
         using var targets = new ShortcutTargets();
 
         foreach (var root in Folders())
@@ -306,6 +328,7 @@ internal static class LaunchpadModel
                 var target = targets.Target(file);
                 if (!IsApplication(target) || !TargetProbe.Exists(file)) { skippedNotApp++; continue; }
                 if (IsSystemTool(target)) { skippedSystem++; continue; }
+                if (IsSelfExe(target)) { skippedSelf++; continue; }
 
                 // 同一个程序在开始菜单里常有好几条（微信两份、Gmail 走 chrome_proxy……）：按目标合并。
                 // 解析不出目标（UWP 的 shell: 条目）时用快捷方式路径当键，别把条目丢掉。
@@ -354,7 +377,7 @@ internal static class LaunchpadModel
             if (clean.Length == 0 || exe is null || IsNoise(clean) || IsHiddenName(clean)
                 || DistroSuffix.IsMatch(clean) || RegisteredNoise.IsMatch(clean)
                 || RegisteredNoise.IsMatch(exe) || !IsApplication(exe) || IsSystemTool(exe)
-                || knownTargets.Contains(exe) || !taken.Add(clean))
+                || IsSelfExe(exe) || knownTargets.Contains(exe) || !taken.Add(clean))
             {
                 skippedRegistered++;
                 continue;
@@ -370,7 +393,7 @@ internal static class LaunchpadModel
         var mergedEntries = LaunchpadPins.Merge(entries);
         Log.Info($"Launchpad: {mergedEntries.Count} apps kept of {considered} shortcuts " +
                  $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, " +
-                  $"system {skippedSystem}, hidden {skippedHidden}, merged {merged}, " +
+                  $"system {skippedSystem}, self {skippedSelf}, hidden {skippedHidden}, merged {merged}, " +
                   $"packaged {packaged} added / {skippedPackaged} skipped, " +
                   $"registered {registered} added / {skippedRegistered} skipped, " +
                   $"pinned {mergedEntries.Count - entries.Count})");
@@ -513,6 +536,8 @@ internal static class LaunchpadModel
         "Microsoft.Windows.Shell.RunDialog",
         "Microsoft.Windows.RemoteDesktop",
         "Microsoft.Windows.AdministrativeTools",
+        // 单击以执行（Click to Do）：系统 AI 浮层入口，不是应用（用户 2026-12-27 要求排除）
+        "MicrosoftWindows.Client.CoreAI_cw5n1h2txyewy!ClickToDoApp",
     };
 
     /// <summary>
@@ -556,7 +581,7 @@ internal static class LaunchpadModel
         }
     }
 
-    /// <summary>启动台图标的解码边长（DIU 96 下 1:1，和启动台的 IconSize 96 对应）。</summary>
+    /// <summary>启动台图标的解码边长（面板图标 72 DIU，150% 缩放下 108 px，128 够用且留一档余量）。</summary>
     public const int IconSize = 128;
 
     /// <summary>
@@ -567,8 +592,10 @@ internal static class LaunchpadModel
     ///   1. 串行先解析 .lnk 的目标（WScript.Shell 晚绑定不适合多线程共用，而且这步很快）；
     ///   2. 六路并发解图标（<see cref="Icons"/> 命中内存/磁盘缓存时几乎是零成本）；
     ///   3. 每解出一个就回调，界面不必等全部完成。
+    /// 目标解析完会顺手定一遍分类，然后回调 <paramref name="classified"/> 一次（界面按分类重新分组）。
     /// </summary>
-    public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token)
+    public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token,
+        Action? classified = null)
     {
         // 缓存里读出来的条目没有 Target，这里现解析一条 —— 否则 hint 会退化成 .lnk 文件名，
         // 白底名单（chrome / msedge / code …）全匹配不上，启动台和 Dock 就会长得不一样。
@@ -591,6 +618,12 @@ internal static class LaunchpadModel
 
         // 配置读一次：每条图标要按它的图标设置加工（应用设置 / 固定项的旧字段 / 自定义图标文件）。
         var config = DockConfig.LoadOrCreate();
+        // 分类要按解析出来的目标判（exe 名、AUMID），所以放在目标解析之后；读一次系统注册表，很快。
+        // 单独 try：分类失败不该连带图标也不出。
+        try { AppCategories.Assign(entries, config); }
+        catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
+        if (token.IsCancellationRequested) return;
+        classified?.Invoke();
         var options = new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = token };
         try
         {
@@ -684,6 +717,7 @@ internal static class LaunchpadModel
             if (entry.IsWebApp)
             {
                 WebApps.Open(entry.WebUrl!);
+                LaunchStats.Note(entry.WebUrl);   // 本地程序走 Launcher 那边记，网页应用在这里记
                 return;
             }
             // 带上应用设置：「以管理员身份运行」在启动台里点也要生效（那是应用属性，不是 Dock 固定项的）
@@ -727,14 +761,37 @@ internal static class LaunchpadModel
     }
 
     /// <summary>去掉开始菜单里那些"给人看但占地方"的尾巴：位数、" - 快捷方式"、安装包后缀。</summary>
-    static string Clean(string name)
+    internal static string Clean(string name)
     {
         var text = name.Trim();
         foreach (var suffix in new[] { " (64-bit)", " (32-bit)", " - Shortcut", " - 快捷方式", " (快捷方式)" })
         {
             if (text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) text = text[..^suffix.Length].Trim();
         }
-        return text;
+        return StripTagline(text);
+    }
+
+    /// <summary>
+    /// 去掉网页快捷方式 / PWA 名字尾巴上的宣传副标题，例如
+    /// 「LibreTV - 免费在线视频搜索与观看平台」→「LibreTV」。
+    /// 只在「破折号两侧有空格」处切，且后半段够长（≥6 个汉字或 ≥26 字符）才动手 ——
+    /// 「Visual Studio Code - Insiders」「Bitdefender - Total Security」这类正经版本名不会被误砍。
+    /// 顺带也避免副标题里的「视频」「小说」等词误导自动分类。
+    /// </summary>
+    internal static string StripTagline(string name)
+    {
+        foreach (string dash in new[] { " - ", " — ", " – " })
+        {
+            int at = name.IndexOf(dash, StringComparison.Ordinal);
+            if (at <= 0 || at + dash.Length >= name.Length) continue;
+            string head = name[..at].Trim();
+            string tail = name[(at + dash.Length)..].Trim();
+            if (head.Length == 0 || head.Length > 28) continue;
+            int cjk = 0;
+            foreach (char c in tail) if (c >= 0x4E00 && c <= 0x9FFF) cjk++;
+            if (cjk >= 6 || tail.Length >= 26) return head;
+        }
+        return name;
     }
 
     /// <summary>拉丁词按整词比（"helper" 不该被 "help" 误杀），中文词直接包含比。</summary>

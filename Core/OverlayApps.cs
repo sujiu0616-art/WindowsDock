@@ -1,6 +1,6 @@
-using static MacDock.Interop.NativeMethods;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// "盖满屏幕但不是应用在消费内容"的前台窗口：系统 shell 宿主，加上截图/录屏/游戏栏这类**遮罩**。

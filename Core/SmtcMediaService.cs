@@ -6,7 +6,7 @@ using Windows.Media.Control;
 using Windows.Storage.Streams;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// The generic Windows media source: only GlobalSystemMediaTransportControls sessions.

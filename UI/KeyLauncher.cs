@@ -1,10 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
-using MacDock.Core;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 键盘钩子：只负责"启动台热键（默认 F4）"与 --keylog 诊断，外加启动台开着时的 Esc 兜底。
@@ -111,7 +111,7 @@ internal static class KeyLauncher
         _thread = new Thread(HookLoop)
         {
             IsBackground = true,
-            Name = "MacDock key hook",
+            Name = "WindowsDock key hook",
         };
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.Start();

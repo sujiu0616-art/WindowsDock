@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Interop;
+namespace WindowsDock.Interop;
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct RECT : IEquatable<RECT>
@@ -118,6 +118,8 @@ internal static partial class NativeMethods
     public const long WS_EX_LAYERED = 0x00080000;
     public const long WS_EX_APPWINDOW = 0x00040000;
     public const long WS_EX_NOACTIVATE = 0x08000000;
+    /// <summary>分层窗口设了它整扇窗对鼠标透明：点击落到下面的窗口上（启动台面板的投影带要这样）。</summary>
+    public const long WS_EX_TRANSPARENT = 0x00000020;
 
     // SetWindowPos / ShowWindow
     public const uint SWP_NOSIZE = 0x0001;
@@ -296,7 +298,7 @@ internal static partial class NativeMethods
         return sb.ToString();
     }
 
-    // ───────── 通知区域（系统托盘）里的 MacDock 图标，见 UI/TrayIcon.cs ─────────
+    // ───────── 通知区域（系统托盘）里的 WindowsDock 图标，见 UI/TrayIcon.cs ─────────
 
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
@@ -306,6 +308,13 @@ internal static partial class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    /// <summary>PerMonitorV2 的 DPI 感知上下文（Windows 10 1703+ 的 <c>DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2</c>）。</summary>
+    public static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
+
+    /// <summary>进程创建后、任何窗口创建前调用；进程已声明过时返回 false（无害）。</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [DllImport("user32.dll")]
     public static extern int GetSystemMetricsForDpi(int index, uint dpi);

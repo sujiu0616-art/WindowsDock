@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
-using static MacDock.Interop.NativeMethods;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 本次从 Dock 启动的进程 Job 集合：子进程默认继承 Job，父启动器退出后仍能列出仍在运行的进程 ID。

@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 更新安装包启动前的 Authenticode 校验：latest.json 里的 SHA-256 与安装包同源，只证明“下到的没被改”，

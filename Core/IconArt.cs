@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 图标美术：把 Windows 上千奇百怪的图标统一成 macOS Dock 那套外观。
@@ -34,7 +34,7 @@ internal static class IconArt
     /// 裸写 <c>Squircle.Create</c> 会被解析成那个方法组。
     /// </summary>
     static Geometry IconShape(Rect rect, double side) =>
-        global::MacDock.Core.Squircle.Create(rect, side * CornerRatio);
+        global::WindowsDock.Core.Squircle.Create(rect, side * CornerRatio);
 
     /// <summary>
     /// 底板规格：垫什么颜色的板 + 图标在底板上占多大。
@@ -185,6 +185,8 @@ internal static class IconArt
     /// </summary>
     static ImageSource AsPlate(ImageSource icon, int size, PlateSpec spec, bool dark)
     {
+        // 浅色底板上的「主题自适应白色 glyph」统一改成深色墨色：始终是白底深图（用户 2026-12-28）。
+        if (Luminance(spec.Background) >= 0.65 && RecolorLightGlyph(icon) is { } readable) icon = readable;
         double content = size * spec.Content;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
@@ -211,6 +213,56 @@ internal static class IconArt
         bitmap.Render(visual);
         bitmap.Freeze();
         return bitmap;
+    }
+
+    static double Luminance(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+
+    /// <summary>
+    /// Windows 11 打包应用（MSIX）里有一类**单色 glyph** 图标会跟随系统主题：深色模式返回白色图形、
+    /// 浅色模式返回黑色图形（包里的 contrast 变体，实测 Codex/ChatGPT 就是这样）。
+    /// 统一白底板之后，深色模式的白色图形会白对白看不见 —— 这里把「透明底 + 近白单色图形」识别出来，
+    /// 改成深色墨色，这样浅色/深色模式都是「白底 + 深色图形」，和普通图标一致。
+    /// 彩色图标、满底图标、本来就是深色的图形都不动。
+    /// </summary>
+    static ImageSource? RecolorLightGlyph(ImageSource icon)
+    {
+        try
+        {
+            var bmp = ToBgra(icon);
+            if (bmp is null) return null;
+            if (bmp.Format != PixelFormats.Bgra32)
+                bmp = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+            int w = bmp.PixelWidth, h = bmp.PixelHeight, stride = w * 4;
+            var px = new byte[stride * h];
+            bmp.CopyPixels(px, stride, 0);
+            int total = w * h, opaque = 0, clear = 0, counted = 0;
+            double lumaSum = 0;
+            for (int i = 0; i < px.Length; i += 4)
+            {
+                byte a = px[i + 3];
+                if (a <= 8) { clear++; continue; }
+                if (a < 24) continue;                  // 半透明抗锯齿边：不参与判定
+                byte b = px[i], g = px[i + 1], r = px[i + 2];
+                byte lo = Math.Min(r, Math.Min(g, b)), hi = Math.Max(r, Math.Max(g, b));
+                if (hi - lo > 28) return null;         // 带色：不是单色 glyph
+                lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                counted++;
+                if (a >= 128) opaque++;
+            }
+            // 必须是"透明底上的浅色图形"：整体够亮（抗锯齿边可能偏灰，所以看均值而不是逐像素全白）、
+            // 既有实在的图形面积、又有足够透明背景。
+            if (counted == 0 || lumaSum / counted < 0.72 * 255) return null;
+            if (opaque < total * 0.02 || clear < total * 0.25) return null;
+            var ink = Color.FromRgb(0x1A, 0x1A, 0x1A);
+            for (int i = 0; i < px.Length; i += 4)
+            {
+                px[i] = ink.B; px[i + 1] = ink.G; px[i + 2] = ink.R;   // alpha 保留，抗锯齿不变
+            }
+            var result = BitmapSource.Create(w, h, bmp.DpiX, bmp.DpiY, PixelFormats.Bgra32, null, px, stride);
+            result.Freeze();
+            return result;
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -424,7 +476,7 @@ internal static class IconArt
                         var rr = new Rect(start + c * (cell + gap), start + r * (cell + gap), cell, cell);
                         dc.DrawGeometry(new LinearGradientBrush(
                             Color.FromRgb(0xA7, 0xB3, 0xC5), Color.FromRgb(0x87, 0x96, 0xAC), 90), null,
-                            global::MacDock.Core.Squircle.Create(rr, cell * 0.3));
+                            global::WindowsDock.Core.Squircle.Create(rr, cell * 0.3));
                     }
                 }
                 DrawWhitePlateRim(dc, new Rect(pad, pad, side, side), isDark);

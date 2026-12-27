@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>A monitor: its device name (<c>\\.\DISPLAY2</c>), its area and work area in physical pixels, and its scale.</summary>
 internal readonly record struct Display(IntPtr Handle, string DeviceName, RECT Bounds, RECT Work, bool IsPrimary, double Scale)
@@ -48,6 +48,10 @@ internal static class Displays
 
     public static Display FromPoint(POINT p) =>
         Describe(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)) ?? Primary();
+
+    /// <summary>窗口所在的显示器：跨在两块屏上时取重叠面积大的那块。</summary>
+    public static Display FromWindow(IntPtr hwnd) =>
+        Describe(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) ?? Primary();
 
     /// <summary>
     /// A key that changes whenever monitors are added, removed, moved, rescaled or the primary changes

@@ -1,8 +1,8 @@
 using System.Windows;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// Dock 与启动台的右键菜单：<see cref="PopMenu"/> 的薄封装。

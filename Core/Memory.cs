@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 内存收尾。WPF 应用的工作集在启动、加载图标、打开启动台之后会留不少"已经不用但还挂着"的页，

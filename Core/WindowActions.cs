@@ -1,8 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
-using static MacDock.Interop.NativeMethods;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal static class WindowActions
 {

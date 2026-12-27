@@ -5,9 +5,9 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>设置页「关于」分区：版本信息 / 软件更新 / 自动检查更新 / GitHub 仓库 / 退出。</summary>
 internal sealed partial class SettingsWindow
@@ -34,7 +34,7 @@ internal sealed partial class SettingsWindow
     {
         try
         {
-            string path = System.IO.Path.Combine(AppContext.BaseDirectory, "MacDock.ico");
+            string path = System.IO.Path.Combine(AppContext.BaseDirectory, "WindowsDock.ico");
             if (!System.IO.File.Exists(path)) return null;
             using var stream = System.IO.File.OpenRead(path);
             var decoder = new IconBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
@@ -349,7 +349,7 @@ internal sealed partial class SettingsWindow
                 }
                 return;
             }
-            // 安装包已启动：退出当前进程；安装器完成后经 /RELAUNCH=1 重新拉起 MacDock。
+            // 安装包已启动：退出当前进程；安装器完成后经 /RELAUNCH=1 重新拉起 WindowsDock。
             Application.Current.Shutdown();
         }
         catch (OperationCanceledException)

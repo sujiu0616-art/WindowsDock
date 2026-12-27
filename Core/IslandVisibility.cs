@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// Pure show/hide gate for the music island. Media state (playing, paused linger, no track) is handled

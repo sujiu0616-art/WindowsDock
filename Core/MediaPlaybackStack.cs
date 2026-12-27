@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal sealed record MediaStackDecision(string? Current, DateTimeOffset? RecheckAt);
 

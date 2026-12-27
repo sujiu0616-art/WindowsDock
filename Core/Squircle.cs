@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// Apple 的连续圆角（continuous corner / squircle）—— 和 SwiftUI / UIKit 的
@@ -86,7 +86,13 @@ internal static class Squircle
             Point BL(double x, double y) => new(rect.X + x * r, rect.Bottom - y * r);
 
             // 顺时针：上边 → 右上 → 右边 → 右下 → 下边 → 左下 → 左边 → 左上。
-            // 每个角 3 段贝塞尔：横轴段 → 中间段 → 纵轴段；横轴段用 (ex, ax, bx)，纵轴段用 (ey, ay, by)。
+            // 每个角 3 段贝塞尔：横轴段 → 中间段 → 纵轴段。控制点有个固定规矩：**贴着直边的那个手柄长（a，0.440r）、
+            // 贴着段间接点的短（b，0.237r）**，顺序按行进方向写（先离起点近的）。
+            // 右上 / 左下在各自的角坐标里和右上同向（边 → 中间 → 另一条边），直接照抄 (ax, bx) / (0, by)(0, ay)；
+            // 右下 / 左上是反着走的（中间段先来），每段的两个控制点要对调。
+            // 2026-12-27 修：左上第 1、3 段和左下第 1 段此前没对调（或对调反了），控制多边形往回折，
+            // 左边两个角出现肩部折痕 / 底部鼓包 —— 对 r=185 的图标 tile 偏 3.8px，UI 里半径小所以不显眼；
+            // 右下一直是对的。SquircleTests 用四角镜像对称钉死。
             ctx.BeginFigure(TL(ex, 0), true, true);
             ctx.LineTo(TR(ex, 0), true, false);
 
@@ -102,15 +108,15 @@ internal static class Squircle
 
             ctx.LineTo(BL(ex, 0), true, false);
 
-            ctx.BezierTo(BL(bx, 0), BL(ax, 0), BL(D, I), true, false);
+            ctx.BezierTo(BL(ax, 0), BL(bx, 0), BL(D, I), true, false);
             ctx.BezierTo(BL(Q, N), BL(N, Q), BL(I, D), true, false);
             ctx.BezierTo(BL(0, by), BL(0, ay), BL(0, ey), true, false);
 
             ctx.LineTo(TL(0, ey), true, false);
 
-            ctx.BezierTo(TL(0, by), TL(0, ay), TL(I, D), true, false);
+            ctx.BezierTo(TL(0, ay), TL(0, by), TL(I, D), true, false);
             ctx.BezierTo(TL(N, Q), TL(Q, N), TL(D, I), true, false);
-            ctx.BezierTo(TL(ax, 0), TL(bx, 0), TL(ex, 0), true, false);
+            ctx.BezierTo(TL(bx, 0), TL(ax, 0), TL(ex, 0), true, false);
         }
         geo.Freeze();
         return geo;

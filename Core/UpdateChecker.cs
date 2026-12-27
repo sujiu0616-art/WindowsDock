@@ -3,7 +3,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal enum UpdateStatus { UpToDate, Available, Failed }
 
@@ -20,11 +20,11 @@ internal sealed record UpdateCheckResult(UpdateStatus Status, UpdateInfo? Update
 ///     URL 走 releases/latest/download 重定向，不消耗 GitHub API 配额；
 ///   · 旧版本 Release 没有 latest.json 时退回 GitHub API 的 releases/latest；
 ///   · 下载安装包校验 SHA-256，然后静默启动 Inno Setup 安装并退出当前进程，
-///     安装器通过 /RELAUNCH=1 在安装完成后重新拉起 MacDock。
+///     安装器通过 /RELAUNCH=1 在安装完成后重新拉起 WindowsDock。
 /// </summary>
 internal static class UpdateChecker
 {
-    const string ApiUrl = "https://api.github.com/repos/sujiu0616-art/MacDock-CN/releases/latest";
+    const string ApiUrl = "https://api.github.com/repos/sujiu0616-art/WindowsDock/releases/latest";
     const int CacheMinutes = 10;
 
     static readonly HttpClient Http = CreateClient(TimeSpan.FromSeconds(10));
@@ -134,7 +134,7 @@ internal static class UpdateChecker
                 foreach (var asset in assets.EnumerateArray())
                 {
                     string name = Str(asset, "name");
-                    if (!name.StartsWith("MacDock-Setup-", StringComparison.OrdinalIgnoreCase)
+                    if (!name.StartsWith("WindowsDock-Setup-", StringComparison.OrdinalIgnoreCase)
                         || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
                     assetUrl = Str(asset, "browser_download_url");
                     string? digest = NullIfEmpty(Str(asset, "digest"));
@@ -190,7 +190,7 @@ internal static class UpdateChecker
             throw new InvalidOperationException(Loc.T("The update manifest is missing a SHA-256 checksum"));
         Directory.CreateDirectory(Path.Combine(AppPaths.Home, "updates"));
         string safeVersion = string.Concat(info.Version.Select(c => char.IsLetterOrDigit(c) || c is '.' or '-' ? c : '_'));
-        string path = Path.Combine(AppPaths.Home, "updates", $"MacDock-Setup-{safeVersion}.exe");
+        string path = Path.Combine(AppPaths.Home, "updates", $"WindowsDock-Setup-{safeVersion}.exe");
         string part = path + ".part";
         // 只保留当前要下载/启动的那一份安装包，清掉以前版本留下的约 50MB/份的缓存（运行中或被占用的跳过）。
         PruneOldUpdateFiles(Path.GetDirectoryName(path) ?? Path.Combine(AppPaths.Home, "updates"), path, TimeSpan.FromHours(1));
@@ -234,7 +234,7 @@ internal static class UpdateChecker
 
     /// <summary>
     /// 清理 updates 目录里旧的更新安装包和超过 <paramref name="partMinAge"/> 的残留 .part 文件。
-    /// 只碰该专用目录下以 MacDock-Setup- 开头的文件；<paramref name="keepPath"/> 当前目标保留。
+    /// 只碰该专用目录下以 WindowsDock-Setup- 开头的文件；<paramref name="keepPath"/> 当前目标保留。
     /// </summary>
     internal static int PruneOldUpdateFiles(string folder, string keepPath, TimeSpan partMinAge)
     {
@@ -251,7 +251,7 @@ internal static class UpdateChecker
                 if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.Equals(full, keepFull, StringComparison.OrdinalIgnoreCase)) continue;
                 string name = Path.GetFileName(full);
-                if (!name.StartsWith("MacDock-Setup-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!name.StartsWith("WindowsDock-Setup-", StringComparison.OrdinalIgnoreCase)) continue;
                 bool oldExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
                 bool stalePart = name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
                                  && DateTime.UtcNow - File.GetLastWriteTimeUtc(full) > partMinAge;

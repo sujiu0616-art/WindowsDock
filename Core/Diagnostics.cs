@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>What the process holds (with <c>--diag</c>, logged every few minutes to spot leaks over long runs).</summary>
 internal static class Diagnostics

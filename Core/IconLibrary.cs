@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 内置默认图标库里的一个应用：Windows / Microsoft 系统应用的 AUMID、默认图标样式与文件名别名。
@@ -16,10 +16,10 @@ internal sealed record IconLibraryEntry(string Key, string Aumid, string Style, 
 /// <summary>
 /// 内置默认图标库：25 个 Windows / Microsoft 系统应用按默认图标样式
 /// （白色底板，Xbox 深色/黑色底板）预渲染成 256px PNG，浅色/深色主题各一份，嵌进程序作为
-/// MacDock 的默认图标与默认 Dock 清单来源。不再依赖每台机器上 Windows 自己导出的系统图标。
+/// WindowsDock 的默认图标与默认 Dock 清单来源。不再依赖每台机器上 Windows 自己导出的系统图标。
 ///
 /// 改了 IconArt 的底板/描边规则后要重新导出（Debug 构建）：
-///   MacDock.exe --export-icon-library app\Icons
+///   WindowsDock.exe --export-icon-library app\Icons
 /// 导出产物是 <c>Icons\&lt;key&gt;.light.png</c> / <c>Icons\&lt;key&gt;.dark.png</c>，同时生成一张预览拼图。
 /// </summary>
 internal static class IconLibrary
@@ -112,7 +112,7 @@ internal static class IconLibrary
         {
             try
             {
-                string resource = $"MacDock.Icons.{key}.{(dark ? "dark" : "light")}.png";
+                string resource = $"WindowsDock.Icons.{key}.{(dark ? "dark" : "light")}.png";
                 using var stream = typeof(IconLibrary).Assembly.GetManifestResourceStream(resource);
                 if (stream is null)
                 {

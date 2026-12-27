@@ -9,11 +9,11 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// Transparent, click-through strip along the screen edge that draws the icons, the labels and
@@ -428,7 +428,7 @@ internal sealed class DockWindow : Window
         _m = BuildMetrics();
         _plateThickness = _m.PlateThickness;
 
-        Title = "MacDock";
+        Title = AppInfo.Name;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -998,8 +998,10 @@ internal sealed class DockWindow : Window
     }
 
     /// <summary>
-    /// 启动台打开时 Dock 不隐藏也不动 z 序（启动台自己固定在最上层，见 LaunchpadWindow）；
-    /// Dock 只停掉悬停放大与呼吸，关掉后恢复。
+    /// 启动台打开时 Dock 不隐藏也不动 z 序（启动台自己固定在最上层，见 LaunchpadWindow），
+    /// 也不在这期间改自己的显隐 / 位置（下面的各处 _launchpadOpen 门控）。
+    /// 悬停放大和呼吸**不**停：2026-12-27 起启动台是一块悬浮面板，不再盖住 Dock，
+    /// 冻结它们只会让可见的 Dock 对指针没反应。
     /// </summary>
     void OnLaunchpadOpenChanged(bool open)
     {
@@ -1696,7 +1698,7 @@ internal sealed class DockWindow : Window
         AnnounceGameMode(manual: false);
     }
 
-    /// <summary>创建/刷新通知区域托盘图标（静态 MacDock 图标，不再按勿扰状态换颜色）。</summary>
+    /// <summary>创建/刷新通知区域托盘图标（静态 WindowsDock 图标，不再按勿扰状态换颜色）。</summary>
     void UpdateTray()
     {
         try { _tray?.Update(AppInfo.Name); }
@@ -1834,7 +1836,8 @@ internal sealed class DockWindow : Window
         // 指针停在 Start（启动台）上或其左侧板边时整排都不放大：Start 自身固定，旁边图标也不跟着放大。
         // 用静止几何 `OverFixed` 判断，不用随放大动画变化的命中结果，否则指针在左缘会放大/静止来回抖。
         bool pointerOnStart = _hovered && _pointer is double hoverPtr && _layout.OverFixed(hoverPtr);
-        double magnifyTarget = _hovered && !pointerOnStart && _hide < 0.02 && !_menuOpen && !_dragging && !_launchpadOpen ? 1 : 0;
+        // 不看 _launchpadOpen：启动台现在是悬浮面板，不盖 Dock，指针移上来就该放大（见 OnLaunchpadOpenChanged）。
+        double magnifyTarget = _hovered && !pointerOnStart && _hide < 0.02 && !_menuOpen && !_dragging ? 1 : 0;
         _magnify = Approach(_magnify, magnifyTarget, dt, magnifyTarget > _magnify ? 0.045 : 0.075);
         // 顶部呼吸的平滑：Bounce 是条抛物线，直接把原始值喂给布局，相邻图标每帧都会跳一下，
         // 而且 pointer 跟着跳会让整排左右晃。这里先指数逼近成 _breath / _breathPtr 再交给帧。
@@ -1862,7 +1865,7 @@ internal sealed class DockWindow : Window
             // ±10% 的 attention pulse 配套曲线：三角波过 smoothstep，等价 easeInOut，
             // 周期 900ms（animate_kit 的 PulseAnimation 默认值）。
             // 之前用的 Dock 弹跳关键帧是给"位移"设计的，套到缩放上会显得跳动。
-            if (anyBouncing && !_launchpadOpen)
+            if (anyBouncing)
             {
                 double phase = now / 0.9;
                 phase -= Math.Floor(phase);
@@ -2825,7 +2828,10 @@ internal sealed class DockWindow : Window
             // 有些场景（固定到开始屏幕、设置入口）还是系统菜单更顺手。
             if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             {
-                LaunchpadWindow.Open();
+                // 启动台开着时再点这个按钮 = 关掉（开关）；如果按下那一下已经被"点外面关闭"的全局钩子关了，
+                // 松开时也不要再打开。之前无条件 Open()，已有窗口只是 Activate 回来，看起来没反应。
+                if (LaunchpadWindow.IsOpen) LaunchpadWindow.CloseIfOpen();
+                else if (!LaunchpadWindow.ConsumeOutsideDismiss()) LaunchpadWindow.Open();
                 return;
             }
             // Start may already have closed itself on the press; toggling then would reopen it.
@@ -3668,9 +3674,9 @@ internal sealed class DockWindow : Window
         if (islandHwnd == IntPtr.Zero) return;
         // 目标次序：主窗口 > 岛 > 背板（岛仍在背板上面，让位到 Dock 板下方时压住背板阴影）。
         // SetWindowPos 的 hWndInsertAfter 是“排在它下面”的意思：island 插在 _hwnd 正下方。
-        if (MacDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV) == _hwnd) return;
+        if (WindowsDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV) == _hwnd) return;
         bool dockAbove = false;
-        for (var h = MacDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
+        for (var h = WindowsDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV); h != IntPtr.Zero; h = WindowsDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
             if (h == _hwnd) { dockAbove = true; break; }
         // 岛被 EnsureTopmost 抬到主窗口上面时，先把主窗口提到置顶带最前（背板作为被拥有窗口跟到它下面）。
         if (!dockAbove)
@@ -3841,7 +3847,7 @@ internal sealed class DockWindow : Window
     }
 
     /// <summary>
-    /// Launches, once, the apps marked "Open at Login" (only when MacDock itself was started at sign-in).
+    /// Launches, once, the apps marked "Open at Login" (only when WindowsDock itself was started at sign-in).
     ///
     /// 这项设置是应用级的（<see cref="DockConfig.AppOverrides"/>），所以**没固定进 Dock 的应用也照样拉起**；
     /// 固定项里的旧字段（<see cref="DockItemConfig.OpenAtStart"/>）继续生效，行为不变。
@@ -4230,7 +4236,7 @@ internal sealed class DockWindow : Window
         }
         else if (msg == _quitMessage && _quitMessage != 0)
         {
-            // "MacDock.exe --quit" (installer, uninstaller): the same as "Quit" in the menu.
+            // "WindowsDock.exe --quit" (installer, uninstaller): the same as "Quit" in the menu.
             Log.Info("Quit requested from the command line");
             Dispatcher.BeginInvoke(() => Application.Current.Shutdown());
             handled = true;
@@ -4238,7 +4244,7 @@ internal sealed class DockWindow : Window
 
         else if (msg == _reloadMessage && _reloadMessage != 0)
         {
-            // "MacDock.exe --add-to-dock <path>"：配置已经被命令行那边写好，这里重新读一遍。
+            // "WindowsDock.exe --add-to-dock <path>"：配置已经被命令行那边写好，这里重新读一遍。
             Log.Info("Reloading the dock from config (context menu)");
             Dispatcher.BeginInvoke(new Action(ReloadPinned));
             handled = true;

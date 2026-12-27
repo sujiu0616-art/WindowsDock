@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// 交互探针：每 2 秒检查一次"前台窗口现在能不能收到点击、能不能应答消息"。

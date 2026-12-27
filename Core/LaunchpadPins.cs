@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 手动加入启动台（Explorer 右键「添加到启动台」→ <c>--add-to-launchpad</c>）的持久化与去重。

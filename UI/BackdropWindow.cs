@@ -5,11 +5,11 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using MacDock.Core;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// The ink over the Dock plate's glass: its five glass layers, 1px rim and soft shadow.
@@ -68,7 +68,7 @@ internal sealed class BackdropWindow : Window
 
     public BackdropWindow()
     {
-        Title = "MacDock Backdrop";
+        Title = "WindowsDock Backdrop";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;

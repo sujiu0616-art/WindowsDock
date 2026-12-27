@@ -1,22 +1,22 @@
 <div align="center">
 
-<img src="MacDock-toast.png" width="108" height="108" alt="MacDock 图标" />
+<img src="WindowsDock-toast.png" width="108" height="108" alt="Windows dock 图标" />
 
-# MacDock
+# Windows dock
 
 **为 Windows 10 / 11 打造的轻量级 macOS 风格程序坞、全屏启动台与音乐灵动岛**
 
 不侵入系统、不替换原生任务栏，开箱即享液态玻璃质感与顺滑物理动效。
 
 <p>
-  <a href="https://github.com/sujiu0616-art/MacDock-CN/releases/latest"><img src="https://img.shields.io/github/v/release/sujiu0616-art/MacDock-CN?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square&color=6B58E8" alt="最新版本" /></a>
+  <a href="https://github.com/sujiu0616-art/WindowsDock/releases/latest"><img src="https://img.shields.io/github/v/release/sujiu0616-art/WindowsDock?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=flat-square&color=6B58E8" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=flat-square&logo=windows" alt="支持系统 Windows 10 / 11" />
   <img src="https://img.shields.io/badge/.NET%2010-%E8%87%AA%E5%8C%85%E5%90%AB%E5%85%8D%E8%BF%90%E8%A1%8C%E6%97%B6-512BD4?style=flat-square" alt=".NET 10 自包含" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/sujiu0616-art/MacDock-CN/releases/latest"><strong>立即下载安装包</strong></a> ·
+  <a href="https://github.com/sujiu0616-art/WindowsDock/releases/latest"><strong>立即下载安装包</strong></a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#快速安装与卸载">下载与安装</a> ·
   <a href="#常用操作与快捷键">快捷操作</a> ·
@@ -28,11 +28,11 @@
 
 ---
 
-## 为什么选择 MacDock？
+## 为什么选择 Windows dock？
 
 许多桌面美化工具选择接管或隐藏 Windows 原生任务栏，往往导致托盘图标失灵、输入法状态错乱或系统更新不兼容。
 
-**MacDock 选择克制而纯粹的路线**——Windows 原生任务栏原样保留，系统的托盘图标、输入法、时钟与运行窗口丝毫不受影响。MacDock 专注于为你提供一套安静、顺滑、开箱即用的桌面交互体验：一条液态玻璃**程序坞**、一个随叫随到的全屏**启动台**，以及一枚通用**音乐灵动岛**。
+**Windows dock 选择克制而纯粹的路线**——Windows 原生任务栏原样保留，系统的托盘图标、输入法、时钟与运行窗口丝毫不受影响。Windows dock 专注于为你提供一套安静、顺滑、开箱即用的桌面交互体验：一条液态玻璃**程序坞**、一个随叫随到的全屏**启动台**，以及一枚通用**音乐灵动岛**。
 
 ---
 
@@ -64,11 +64,6 @@
 - 开启后自动屏蔽应用通知呼吸与程序坞意外弹出，避免全屏游戏或专注工作时受到打扰。
 - 支持检测全屏应用及 Xbox Game Bar 识别的游戏（含窗口化游戏）**自动进出勿扰**；也可通过系统托盘月亮图标或全局快捷键 `Ctrl + Alt + Shift + G` 一键切换，并发送简洁系统通知提示。
 
-### 5. 随手新建文件 / 文件夹
-
-- 安装后自动在**开始菜单 → MacDock → 新建文件**与右键开始按钮（`Win + X`）菜单中加入独立入口，无需依赖程序坞运行状态。
-- 支持一键切换新建文件或文件夹，内置桌面 / 文档 / 下载常用位置与 15 种常见格式（TXT、Markdown、JSON、Python、HTML、C# 等），安全创建且绝不覆盖已有同名项目。
-
 ---
 
 ## 快速安装与卸载
@@ -80,13 +75,13 @@
 
 ### 安装步骤
 
-1. 前往 [**GitHub Releases**](https://github.com/sujiu0616-art/MacDock-CN/releases/latest) 下载最新的安装包（如 `MacDock-Setup-1.1.0.exe`）。
-2. 双击运行安装包：采用**每用户安装模式**，**无需管理员权限**，默认安装至 `%LOCALAPPDATA%\Programs\MacDock`。
+1. 前往 [**GitHub Releases**](https://github.com/sujiu0616-art/WindowsDock/releases/latest) 下载最新的安装包（如 `WindowsDock-Setup-1.1.0.exe`）。
+2. 双击运行安装包：采用**每用户安装模式**，**无需管理员权限**，默认安装至 `%LOCALAPPDATA%\Programs\WindowsDock`。
 3. 后续可在 **设置 → 关于** 中随时**检查并一键自动更新**。
 
 ### 彻底卸载
 
-在 Windows **设置 → 应用 → 已安装的应用** 中找到 **MacDock** 点击卸载（或运行安装目录下的 `unins000.exe`），即可自动关闭进程并完整清理开机自启项与右键菜单，不会改动系统原生任务栏。
+在 Windows **设置 → 应用 → 已安装的应用** 中找到 **WindowsDock** 点击卸载（或运行安装目录下的 `unins000.exe`），即可自动关闭进程并完整清理开机自启项与右键菜单，不会改动系统原生任务栏。
 
 ---
 
@@ -96,17 +91,16 @@
 | --- | --- |
 | `F4` | 打开 / 关闭全屏启动台（可在设置或配置中自定义按键） |
 | `Ctrl + Alt + Shift + G` | 手动开关「打游戏勿扰模式」 |
-| `Win + X` → `MacDock 新建文件` | 在桌面或指定目录快速新建文件 / 文件夹 |
 | `Shift + 点击` 或 `鼠标中键` | 在程序坞上为已打开的应用新开一个窗口 |
 | 文件资源管理器右键菜单 | 选择 **「添加到拓展坞」** 或 **「添加到启动台」** 快速固定应用或文件夹 |
 | 拖拽网页链接到程序坞 | 快速创建一个使用独立应用窗口打开的网页应用 |
-| 点击系统托盘 MacDock 图标 | 左键直达设置中心；右键打开设置或退出程序 |
+| 点击系统托盘 WindowsDock 图标 | 左键直达设置中心；右键打开设置或退出程序 |
 
 ---
 
 ## 个性化设置
 
-打开 **MacDock 设置**，所有常用选项按清晰的单列分组卡片排布，调整即时生效：
+打开 **WindowsDock 设置**，所有常用选项按清晰的单列分组卡片排布，调整即时生效：
 
 - **外观**：浅色 / 深色 / 跟随系统主题、图标大小（默认 `40 px`）、悬停放大开关与放大比例（默认 `125%`）
 - **程序坞**：停靠位置（顶部 / 底部）、自动隐藏、仅桌面常驻（含最大化隐退与触边呼出）、屏幕边缘间距、多显示器指定与指针跟随
@@ -122,7 +116,7 @@
 <details>
 <summary><strong>已知限制与使用注意事项（点击展开）</strong></summary>
 
-- **管理员权限窗口（UIPI 限制）**：MacDock 默认以普通用户权限运行以保证正常的资源管理器拖放体验；当您正处于以管理员身份运行的前台窗口内时，Windows 安全机制会拦截普通程序的全局快捷键（如 `F4`），切回普通窗口后即可恢复。
+- **管理员权限窗口（UIPI 限制）**：WindowsDock 默认以普通用户权限运行以保证正常的资源管理器拖放体验；当您正处于以管理员身份运行的前台窗口内时，Windows 安全机制会拦截普通程序的全局快捷键（如 `F4`），切回普通窗口后即可恢复。
 - **独占全屏游戏**：在极少数“独占全屏（Exclusive Fullscreen）”模式下，桌面悬浮层无法叠加绘制，建议将游戏切换为“无边框全屏（Borderless）”模式。
 - **「关闭到托盘」的程序**：对于点击叉号缩进系统托盘的应用，从程序坞点击时会尝试唤醒或转发其单实例窗口；部分未处理单实例转发的程序可能会新建一个窗口。
 - **60fps 录屏偶发单帧缺失**：动态液态玻璃采样背景画面时需临时排除自身窗口以免拍到自己，高帧率全屏录屏下偶尔可能捕获到窗口被排除的极短瞬间。
@@ -143,30 +137,29 @@
 
 ```powershell
 # 编译 Debug 版本
-dotnet build MacDock.slnx
+dotnet build WindowsDock.slnx
 
-# 运行单元测试（建议将 MACDOCK_HOME 指到临时目录，避免影响本机配置）
-$env:MACDOCK_HOME = Join-Path $env:TEMP 'macdock-tests'
-dotnet test MacDock.slnx
+# 运行单元测试（建议将 WINDOWSDOCK_HOME 指到临时目录，避免影响本机配置）
+$env:WINDOWSDOCK_HOME = Join-Path $env:TEMP 'windowsdock-tests'
+dotnet test WindowsDock.slnx
 
 # 发布自包含 win-x64 产物
-dotnet publish MacDock.csproj -c Release -r win-x64 --self-contained true
+dotnet publish WindowsDock.csproj -c Release -r win-x64 --self-contained true
 ```
 
 ### 常用命令行参数
 
 ```text
---quit                 优雅退出运行中的 MacDock（释放 AppBar 与全局钩子）
+--quit                 优雅退出运行中的 WindowsDock（释放 AppBar 与全局钩子）
 --add-to-dock <路径>   将文件、快捷方式、文件夹或商店应用 AUMID 加入程序坞并热重载
 --add-to-launchpad <路径> 将应用加入启动台（已存在时自动跳过）
 --add-web-app <url>    添加网页应用到程序坞（支持 --name / --icon / --browser）
---new-file             打开独立的新建文件 / 文件夹窗口
 --set-autostart on|off|keep  配置登录自启状态
 --selftest             运行快速自检
 --version              打印当前版本号
 ```
 
-配置文件与日志默认位于 `%APPDATA%\MacDock\`（`config.json` 与 `log.txt`），可通过环境变量 `MACDOCK_HOME` 覆盖路径。
+配置文件与日志默认位于 `%APPDATA%\WindowsDock\`（`config.json` 与 `log.txt`），可通过环境变量 `WINDOWSDOCK_HOME` 覆盖路径。
 
 </details>
 
@@ -174,7 +167,7 @@ dotnet publish MacDock.csproj -c Release -r win-x64 --self-contained true
 
 ## 致谢与开源协议
 
-> **独立声明**：MacDock 是一个独立维护的项目，并非任何上游项目的官方版本；相关使用反馈与问题请直接提交至本仓库。
+> **独立声明**：WindowsDock 是一个独立维护的项目，并非任何上游项目的官方版本；相关使用反馈与问题请直接提交至本仓库。
 
 - **上游起点**：代码最初基于开源项目 [**lupanostefano/Gravitone**](https://github.com/lupanostefano/Gravitone)（MIT License，© 2026 Stefano Lupano），此后按自身产品方向持续独立重构与演进。
 - **版权与协议**：采用 **MIT License** 开源。起点代码版权归 Stefano Lupano，本项目新增与修改部分版权归 **sujiu0616-art**。

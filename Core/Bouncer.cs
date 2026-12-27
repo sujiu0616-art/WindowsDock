@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal enum BounceKind { None, Launch, Attention }
 

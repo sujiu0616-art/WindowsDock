@@ -1,6 +1,6 @@
 using Microsoft.Win32;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// "这是个游戏"的判据。

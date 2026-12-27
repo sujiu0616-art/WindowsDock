@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// Builds the first-run dock from the Windows / Microsoft system apps in the bundled icon library.

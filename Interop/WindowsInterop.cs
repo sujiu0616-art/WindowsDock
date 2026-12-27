@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace MacDock.Interop;
+namespace WindowsDock.Interop;
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct PROPERTYKEY

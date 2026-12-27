@@ -1,4 +1,4 @@
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// Dock geometry in "dock space": <c>u</c> runs along the dock, <c>v</c> is the distance from the

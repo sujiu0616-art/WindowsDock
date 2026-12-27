@@ -1,8 +1,8 @@
 using System.Windows;
 using System.Windows.Media;
-using MacDock.Core;
+using WindowsDock.Core;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
 /// Single source of truth for the Dock plate, the music island and the Launchpad veil: one glass family,
@@ -90,13 +90,14 @@ internal static class GlassStyle
     public static Color IslandSurface(bool dark, int tint = 0) =>
         WithAlpha(IslandMid(dark), BodyAlpha(dark, island: true, tint));
 
-    // The Launchpad veil covers the whole work area over a frozen blurred copy of the screen (ScreenFrost),
-    // so it is a dimmer over real content, not a sheet, and keeps its flat tints. Dark is a thicker, lighter
-    // cool-dark surface so plain white 14 DIU labels stay readable even over a blurred white window (≈ 6.0:1).
-    // Light is a cool light grey #D2D7E0 at 68% (dark ink ≈ 5.4:1 over pure black).
-    public static Color LaunchpadVeil(bool dark) => dark
-        ? Color.FromArgb(0xC0, 0x2E, 0x30, 0x38)
-        : Color.FromArgb(0xAD, 0xD2, 0xD7, 0xE0);
+    // 应用面板（对齐 macOS Spotlight 的 Apps 视图）是一块悬浮的圆角玻璃：底下是打开前抓的那一块屏幕的
+    // 模糊副本（ScreenFrost），上面盖这层着色。不再是全屏面纱，所以着色是一张"纸"而不是调光器：
+    // 深色是冷调炭灰 #26272C @ 84%（再厚就成了一块黑板，看不出是玻璃；白字压在模糊后的白窗口上仍 ≈ 10:1），
+    // 浅色是冷白 #F3F4F6 @ 80%（深字压在纯黑上 ≈ 9:1）。GlassStyleTests 钉死这两组对比度。
+    // 2026-12-28 评审第 4 条"后面窗口文字隐约可见"：各加一档（0xCC→0xD6、0xC4→0xCC），配合模糊半径 16→28。
+    public static Color AppsPanelTint(bool dark) => dark
+        ? Color.FromArgb(0xD6, 0x26, 0x27, 0x2C)
+        : Color.FromArgb(0xCC, 0xF3, 0xF4, 0xF6);
 
     // 玻璃描边（2026-12-19 起）和 Dock 图标共用 Core/RimStroke 的同一套实测环形标尺与画法，Dock 和灵动岛、深浅两套
     // 都只按主题取色（不再各配一组）。但取色和图标的两套不同：图标的灰环是给不透明白板勾边的（208–237），

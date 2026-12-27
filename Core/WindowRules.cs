@@ -1,7 +1,7 @@
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// "屏幕上这个顶层窗口算不算一个用户在用的应用窗口" —— 全仓唯一判据。
@@ -36,7 +36,7 @@ internal static class WindowRules
     };
 
     /// <summary>
-    /// 本进程里需要被当成“普通应用窗口”的窗口（MacDock 设置窗口等）：
+    /// 本进程里需要被当成“普通应用窗口”的窗口（WindowsDock 设置窗口等）：
     /// 其余本进程窗口（Dock/背板/灵动岛/启动台/弹出菜单）继续被 ownPid 规则挡掉。
     /// </summary>
     static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> OwnUserWindows = new();

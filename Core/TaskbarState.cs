@@ -1,14 +1,14 @@
 using System.Runtime.InteropServices;
-using MacDock.Interop;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Interop;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 internal enum TaskbarEdge { None, Left, Top, Right, Bottom }
 
 internal readonly record struct TaskbarLayout(bool Present, TaskbarEdge Edge, int ThicknessPx, RECT Rect);
 /// <summary>
-/// Finds Explorer's own native taskbar window. This class only reads the shell state: MacDock
+/// Finds Explorer's own native taskbar window. This class only reads the shell state: WindowsDock
 /// never hides, moves or restores the taskbar. The lookup is used to wait for Explorer at sign-in,
 /// to re-register the Dock's app bar after an Explorer restart, and to yield when the native
 /// taskbar occupies the same screen edge as the Dock.

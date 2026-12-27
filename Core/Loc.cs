@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace MacDock.Core;
+namespace WindowsDock.Core;
 
 /// <summary>
 /// 界面语言。源文本是英文：<see cref="T(string)"/> 按当前语言在简体中文或意大利语表里查，
@@ -202,6 +202,28 @@ internal static class Loc
         ["Search"] = "Cerca",
         ["Loading…"] = "Caricamento…",
         ["No Results"] = "Nessun risultato",
+        // Launchpad (Apps panel): placeholder and the automatic categories
+        ["Apps"] = "App",
+        ["Other"] = "Altro",
+        ["Productivity & Finance"] = "Produttività e finanza",
+        ["Social"] = "Social",
+        ["Creativity"] = "Creatività",
+        ["Entertainment"] = "Intrattenimento",
+        ["Information & Reading"] = "Informazione e lettura",
+        ["Games"] = "Giochi",
+        ["Developer Tools"] = "Strumenti di sviluppo",
+        ["Utilities"] = "Utilità",
+        ["Category"] = "Categoria",
+        ["Automatic"] = "Automatico",
+        ["Suggestions"] = "Suggerimenti",
+        ["Launchpad"] = "Launchpad",
+        ["Show suggestions at the top"] = "Mostra i suggerimenti in cima",
+        ["Keep the most used apps in a Suggestions row above the categories"] = "Mantiene le app più usate in una riga Suggerimenti sopra le categorie",
+        ["Category order"] = "Ordine delle categorie",
+        ["Drag a category up or down to change its order in the Launchpad. Suggestions stay at the top."] = "Trascina una categoria su o giù per cambiarne l'ordine nel Launchpad. I suggerimenti restano in cima.",
+        ["Results"] = "Risultati",
+        ["Show All"] = "Mostra tutto",
+        ["Show Less"] = "Mostra meno",
         ["Dev builds do not install updates automatically"] = "Le build di sviluppo non installano aggiornamenti automaticamente",
         ["Turn Game Mode on while a full-screen app is in front"] = "Attiva con un'app a schermo intero in primo piano",
         ["Turns on automatically while a full-screen app or a game recognised by Game Bar is in front"] = "Si attiva con un'app a schermo intero o un gioco Game Bar in primo piano",
@@ -356,6 +378,28 @@ internal static class Loc
         ["Search"] = "搜索",
         ["Loading…"] = "正在载入…",
         ["No Results"] = "没有结果",
+        // 启动台（应用面板）：标题占位与自动分类名
+        ["Apps"] = "应用",
+        ["Other"] = "其他",
+        ["Productivity & Finance"] = "效率与财务",
+        ["Social"] = "社交",
+        ["Creativity"] = "创意",
+        ["Entertainment"] = "娱乐",
+        ["Information & Reading"] = "信息与阅读",
+        ["Games"] = "游戏",
+        ["Developer Tools"] = "开发工具",
+        ["Utilities"] = "实用工具",
+        ["Category"] = "分类",
+        ["Automatic"] = "自动",
+        ["Suggestions"] = "建议",
+        ["Launchpad"] = "启动台",
+        ["Show suggestions at the top"] = "在顶部显示「建议」",
+        ["Keep the most used apps in a Suggestions row above the categories"] = "把最常用的应用放在分类上方的「建议」一行",
+        ["Category order"] = "分类顺序",
+        ["Drag a category up or down to change its order in the Launchpad. Suggestions stay at the top."] = "按住分类上下拖动来调整它在启动台里的先后；「建议」固定在最上方。",
+        ["Results"] = "搜索结果",
+        ["Show All"] = "显示全部",
+        ["Show Less"] = "收起",
         ["Dev builds do not install updates automatically"] = "开发构建不执行自动更新安装",
         ["Turn Game Mode on while a full-screen app is in front"] = "全屏应用在前台时自动开启",
         ["Turns on automatically while a full-screen app or a game recognised by Game Bar is in front"] = "全屏应用或 Game Bar 识别的游戏在前台时自动开启",

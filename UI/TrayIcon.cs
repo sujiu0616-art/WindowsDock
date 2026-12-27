@@ -1,12 +1,12 @@
-using MacDock.Core;
-using static MacDock.Interop.NativeMethods;
+using WindowsDock.Core;
+using static WindowsDock.Interop.NativeMethods;
 
-namespace MacDock.UI;
+namespace WindowsDock.UI;
 
 /// <summary>
-/// 通知区域（系统托盘）里的 MacDock 图标：左键打开设置，右键菜单里有设置和打游戏勿扰开关。
+/// 通知区域（系统托盘）里的 WindowsDock 图标：左键打开设置，右键菜单里有设置和打游戏勿扰开关。
 /// 只放自己的一个图标（不转发其它程序的托盘图标），Shell_NotifyIcon 回调消息进 Dock 窗口 WndProc。
-/// 图标直接用随输出发布的 MacDock.ico（含按 DPI 需要的 16–48 多帧），不再单独维护月亮图标。
+/// 图标直接用随输出发布的 WindowsDock.ico（含按 DPI 需要的 16–48 多帧），不再单独维护月亮图标。
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -26,7 +26,7 @@ internal sealed class TrayIcon : IDisposable
     public void Update(string tip)
     {
         int size = IconPixels();
-        IntPtr next = Load("MacDock.ico", size);
+        IntPtr next = Load("WindowsDock.ico", size);
         if (_added && _icon != IntPtr.Zero && _iconSize == size && next != IntPtr.Zero)
         {
             // 图标帧和尺寸都没变，只更新提示文字。
@@ -77,7 +77,7 @@ internal sealed class TrayIcon : IDisposable
         if (next != IntPtr.Zero) _icon = next;
     }
 
-    /// <summary>Explorer 重启后广播 TaskbarCreated：重新注册图标（否则托盘图标会消失直到重启 MacDock）。</summary>
+    /// <summary>Explorer 重启后广播 TaskbarCreated：重新注册图标（否则托盘图标会消失直到重启 WindowsDock）。</summary>
     public void Readd()
     {
         _added = false;
