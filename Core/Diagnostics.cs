@@ -11,8 +11,11 @@ internal static class Diagnostics
     public static string Resources()
     {
         using var p = System.Diagnostics.Process.GetCurrentProcess();
-        return $"privata {p.PrivateMemorySize64 / 1048576} MB, gestita {GC.GetTotalMemory(false) / 1048576} MB, " +
+        var gci = GC.GetGCMemoryInfo();
+        return $"privata {p.PrivateMemorySize64 / 1048576} MB, gcCommit {gci.TotalCommittedBytes / 1048576} MB, " +
+               $"gestita {GC.GetTotalMemory(false) / 1048576} MB, " +
                $"handle {p.HandleCount}, GDI {GetGuiResources(p.Handle, 0)}, USER {GetGuiResources(p.Handle, 1)}, " +
-               $"thread {p.Threads.Count}, CPU {p.TotalProcessorTime.TotalSeconds:0.0} s";
+               $"thread {p.Threads.Count}, CPU {p.TotalProcessorTime.TotalSeconds:0.0} s, " +
+               $"iconCache {Icons.CachedCount}, warmIcons {LaunchpadModel.WarmIconCount}";
     }
 }

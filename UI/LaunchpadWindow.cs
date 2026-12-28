@@ -89,7 +89,11 @@ internal sealed class LaunchpadWindow : Window
     // 格子底色：透明但非 null，空白处才接得住鼠标（滚轮 / 悬停都靠它）
     static readonly Brush PassThrough = Frozen(0, 0, 0, 1);
 
-    static LaunchpadWindow? _open;
+    static LaunchpadWindow? _open;     // 当前正在显示的面板（隐藏复用时置回 null）
+    static LaunchpadWindow? _reuse;    // 隐藏待复用的面板（最多保留 60 秒，期间不持有鼠标钩子；60s 无操作即销毁释放磁贴树）
+    static bool _openNotified;         // 保证 OpenChanged(true/false) 成对且只发一次
+    static readonly bool Standalone = Environment.GetCommandLineArgs().FirstOrDefault() == "--launchpad";
+    static readonly TimeSpan ReuseIdleTimeout = TimeSpan.FromSeconds(60);
     /// <summary>最近一次"点外面关掉"的时刻（TickCount64）：Dock 启动台按钮在鼠标松开时据此防止立刻又打开。</summary>
     static long _outsideDismissAt;
 
@@ -106,12 +110,13 @@ internal sealed class LaunchpadWindow : Window
     readonly AppList _list;
     readonly SquircleSurface _thumb;
     readonly Grid _listHost = new();
-    readonly CancellationTokenSource _cancel = new();
+    CancellationTokenSource _cancel = new();
     readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _divider;
     readonly Dictionary<LaunchpadEntry, List<TileView>> _tilesByEntry = new();
-    // 启动台设置（设置窗口里可改；每次打开窗口时读一次）
-    readonly bool _showSuggestions;
-    readonly List<AppCategory> _categoryOrder;
+    // 启动台设置（设置窗口里可改；每次打开窗口时用缓存值先画、后台重读再按需刷新）
+    bool _showSuggestions = true;
+    List<AppCategory> _categoryOrder = AppCategories.Order(null);
+    readonly bool _dark;
     /// <summary>常用排序：键 → 名次（<see cref="LaunchStats.Top"/> 的顺序，越小越常用；没记录的不在表里）。</summary>
     readonly Dictionary<string, int> _usageRank = new(StringComparer.OrdinalIgnoreCase);
 
@@ -148,7 +153,9 @@ internal sealed class LaunchpadWindow : Window
     bool _closing;
     IntPtr _hwnd;
     OutsideClickWatcher? _outsideWatch;
-    readonly long _openStartTick = Environment.TickCount64;   // 构造 / 点击时刻，量面板多久出来
+    long _openStartTick = Environment.TickCount64;   // 构造 / 复用打开时刻，量面板多久出来
+    bool _forceClose;                                // 真正销毁窗口（区别于关闭时先隐藏复用）
+    System.Windows.Threading.DispatcherTimer? _reuseTimer;
 
     readonly System.Windows.Threading.DispatcherTimer _closeWatchdog = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
@@ -156,6 +163,7 @@ internal sealed class LaunchpadWindow : Window
     {
         // 配色跟系统主题走（macOS 的面板也是）：深色 = 暗玻璃 + 白字，浅色 = 白玻璃 + 深字。
         bool dark = Theme.IsDark && !Environment.GetCommandLineArgs().Contains("--light");
+        _dark = dark;
         _text = dark ? DarkText : LightText;
         _subtle = dark ? DarkSubtle : LightSubtle;
         _tileHover = dark ? DarkHover : LightHover;
@@ -164,12 +172,9 @@ internal sealed class LaunchpadWindow : Window
         _divider = dark ? DarkDivider : LightDivider;
         var thumb = dark ? DarkThumb : LightThumb;
 
-        // 启动台设置：建议段开关、分类顺序（设置窗口里改，下次打开生效）；常用排序分算一次（含运行中兜底）
-        var launchpadSettings = DockConfig.LoadOrCreate().Settings;
-        _showSuggestions = launchpadSettings.LaunchpadSuggestions;
-        _categoryOrder = AppCategories.Order(launchpadSettings.LaunchpadCategoryOrder);
-        int usageRank = 0;
-        foreach (string key in LaunchStats.Top(256, LaunchStats.RunningApps())) _usageRank[key] = usageRank++;
+        // 启动台设置与常用排序先套进程内缓存（避免在 UI 线程同步拿全局配置锁读盘 + EnumWindows 解析应用身份）；
+        // 精确的磁盘配置与运行中应用列表在后台读，回来有变化再刷新。
+        ApplyCachedPrefs();
 
         // 面板开在指针所在的那块屏上（mac 也是如此），没有指针就开在主屏；尺寸按那块屏的工作区算。
         _display = GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
@@ -337,6 +342,15 @@ internal sealed class LaunchpadWindow : Window
         _listHost.Children.Add(scroller);
         _listHost.Children.Add(_message);
         _listHost.Children.Add(_thumb);
+        // _scroll 在构造函数就赋值，并在首帧渲染前把底部渐隐 OpacityMask 挂好：
+        // 等 OnContentRendered 再挂会先画出一帧无渐隐的列表、下一帧才加上渐隐（用户看到"渐变阴影延迟出现"）。
+        _scroll = scroller;
+        // 事件订阅只挂一次（窗口复用时 OnContentRendered 可能多次触发，不能在那里 +=）
+        _scroll.ScrollChanged += (_, _) => UpdateThumb();
+        _listHost.SizeChanged += (_, _) => { UpdateThumb(); UpdateListFade(); };
+        _list.SizeChanged += (_, _) => UpdateThumb();
+        double initialHostHeight = Math.Max(0, _layout.Height - _layout.HeaderHeight - 1);
+        UpdateListFade(initialHostHeight);
 
         // 顶栏下的分隔线（搜索框在自己的留白里，线在留白之下）
         var headerLine = new Border { Height = 1, Background = _divider, Margin = new Thickness(_layout.ContentInset, 0, _layout.ContentInset, 0) };
@@ -384,6 +398,108 @@ internal sealed class LaunchpadWindow : Window
             if (IsVisible) CloseNow();
         };
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place);
+        _ = RefreshUiPrefsAsync();
+    }
+
+    // 启动台设置与常用排序的进程内缓存：后台读一次全局配置（带互斥锁读盘）和运行中窗口身份解析，下次打开直接用。
+    static readonly object _prefsGate = new();
+    static bool _prefsSuggestions = true;
+    static List<AppCategory> _prefsOrder = AppCategories.Order(null);
+    static string[] _prefsUsageKeys = [];
+    int _prefsVersion;
+
+    void ApplyPrefsToFields(bool suggestions, List<AppCategory> order, IEnumerable<string> usageKeys)
+    {
+        _showSuggestions = suggestions;
+        _categoryOrder = order;
+        _usageRank.Clear();
+        int rank = 0;
+        foreach (string key in usageKeys) _usageRank[key] = rank++;
+        _prefsSig = suggestions + "|" + string.Join(",", order) + "|" + string.Join(",", _usageRank.Keys);
+    }
+
+    // 上次 Rebuild 时的列表构建指纹：复用重开时若搜索为空、全部分类收起、条目引用与显示偏好都没变，
+    // 直接保留现有磁贴视觉树（不再 _list.Items.Clear() 整棵销毁重建），把重开耗时压到只剩抓屏 + Show。
+    string? _builtQuery, _builtPrefsSig, _prefsSig;
+    bool _builtExpandedAny, _lastOpenReusedList;
+    List<LaunchpadEntry>? _builtEntries;
+
+    bool TryReuseBuiltList(List<LaunchpadEntry> next)
+    {
+        var prev = _builtEntries;
+        bool ok = _list.Items.Count > 0 && prev is not null
+                  && string.IsNullOrEmpty(_builtQuery)
+                  && !_builtExpandedAny
+                  && string.Equals(_builtPrefsSig, _prefsSig, StringComparison.Ordinal)
+                  && prev.Count == next.Count;
+        if (ok)
+        {
+            for (int i = 0; i < next.Count; i++)
+                if (!ReferenceEquals(prev![i], next[i])) { ok = false; break; }
+        }
+        if (!ok)
+        {
+            _lastOpenReusedList = false;
+            return false;
+        }
+        _selected = -1;
+        _hovered = -1;
+        ApplyStates();
+        _message.Text = Loc.T("No Results");
+        _message.Visibility = _results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ScrollTo(0, smooth: false);
+        Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.Loaded);
+        _lastOpenReusedList = true;
+        return true;
+    }
+
+    void ApplyCachedPrefs()
+    {
+        lock (_prefsGate)
+            ApplyPrefsToFields(_prefsSuggestions, new List<AppCategory>(_prefsOrder), _prefsUsageKeys);
+    }
+
+    async Task RefreshUiPrefsAsync()
+    {
+        int version = ++_prefsVersion;
+        try
+        {
+            var loaded = await Task.Run(() =>
+            {
+                var settings = DockConfig.LoadOrCreate().Settings;
+                var order = AppCategories.Order(settings.LaunchpadCategoryOrder);
+                string[] keys = LaunchStats.Top(256, LaunchStats.RunningApps()).ToArray();
+                return (Suggestions: settings.LaunchpadSuggestions, Order: order, Keys: keys);
+            });
+            lock (_prefsGate)
+            {
+                _prefsSuggestions = loaded.Suggestions;
+                _prefsOrder = loaded.Order;
+                _prefsUsageKeys = loaded.Keys;
+            }
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_forceClose || version != _prefsVersion) return;
+                bool changed = _showSuggestions != loaded.Suggestions
+                               || !_categoryOrder.SequenceEqual(loaded.Order)
+                               || !_usageRank.Keys.SequenceEqual(loaded.Keys);
+                ApplyPrefsToFields(loaded.Suggestions, loaded.Order, loaded.Keys);
+                // 仅在还没输入搜索/键盘选中时重排，避免用户已操作时被列表刷新打断
+                if (changed && !_closing && IsVisible && _search.Text.Length == 0 && _selected < 0)
+                    ApplyFilter(preserveScroll: true);
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Loading launchpad display preferences");
+        }
+    }
+
+    static void SetOpenNotified(bool open)
+    {
+        if (_openNotified == open) return;
+        _openNotified = open;
+        OpenChanged?.Invoke(open);
     }
 
     // ───────────────────────── 打开 / 关闭 ─────────────────────────
@@ -406,7 +522,7 @@ internal sealed class LaunchpadWindow : Window
         return true;
     }
 
-    /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个。</summary>
+    /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个；优先复用隐藏缓存的实例。</summary>
     public static LaunchpadWindow Open()
     {
         if (_open is { } existing)
@@ -414,14 +530,27 @@ internal sealed class LaunchpadWindow : Window
             existing.Activate();
             return existing;
         }
+        if (_reuse is { } cached)
+        {
+            _reuse = null;
+            bool dark = Theme.IsDark && !Environment.GetCommandLineArgs().Contains("--light");
+            bool sameDisplay = GetCursorPos(out var cursor) && Displays.FromPoint(cursor).Bounds.Equals(cached._display.Bounds);
+            if (!Standalone && dark == cached._dark && sameDisplay)
+            {
+                _open = cached;
+                cached.Reopen();
+                return cached;
+            }
+            cached.CloseForReal();
+        }
         var window = new LaunchpadWindow();
         _open = window;
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_open, window)) _open = null;
-            OpenChanged?.Invoke(false);
+            if (ReferenceEquals(_reuse, window)) _reuse = null;
+            SetOpenNotified(false);
         };
-        OpenChanged?.Invoke(true);
         window.Start();
         return window;
     }
@@ -493,17 +622,11 @@ internal sealed class LaunchpadWindow : Window
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+        if (_closing || _forceClose || !IsVisible) return;
         _shown = true;
         PinTopmost();
         // 点面板外任意位置都关：失焦管不到不抢焦点的窗口（Dock 板、透明投影层），再挂一个全局鼠标钩子兜底
         if (_hwnd != IntPtr.Zero) _outsideWatch ??= new OutsideClickWatcher(_hwnd, OnOutsideClick);
-        // 滚动容器是我们在构造函数里建的那个 ScrollViewer（列表的父级），直接找它
-        _scroll = _listHost.Children.OfType<ScrollViewer>().FirstOrDefault();
-        if (_scroll is not null) _scroll.ScrollChanged += (_, _) => UpdateThumb();
-        _listHost.SizeChanged += (_, _) => UpdateThumb();
-        _listHost.SizeChanged += (_, _) => UpdateListFade();
-        _list.SizeChanged += (_, _) => UpdateThumb();
-        // 滚动范围要等各段都量过一遍才对：再排一拍
         Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.Loaded);
         Dispatcher.BeginInvoke(new Action(UpdateThumb), System.Windows.Threading.DispatcherPriority.ContextIdle);
         UpdateThumb();
@@ -516,16 +639,26 @@ internal sealed class LaunchpadWindow : Window
     /// （用户 2026-12-28："可以加大一点程度"，原 0.7I）。
     /// 只蒙滚动内容（不盖右侧滚动条 thumb）；不用色块遮罩（玻璃半透明，色块会像贴上去）。
     /// </summary>
-    void UpdateListFade()
+    LinearGradientBrush? _fadeMask;
+    double _fadeMaskHeight, _fadeMaskFade;
+
+    void UpdateListFade(double? knownHeight = null)
     {
         if (_scroll is null) return;
-        double height = _listHost.ActualHeight;
+        double height = knownHeight ?? _listHost.ActualHeight;
         double fade = Math.Min(AppsPanelLayout.ListFadeRatio * _layout.Icon, height * 0.35);
         if (height <= 1 || fade <= 1)
         {
             _scroll.OpacityMask = null;
             return;
         }
+        if (_fadeMask is not null && Math.Abs(height - _fadeMaskHeight) < 0.5 && Math.Abs(fade - _fadeMaskFade) < 0.5)
+        {
+            if (!ReferenceEquals(_scroll.OpacityMask, _fadeMask)) _scroll.OpacityMask = _fadeMask;
+            return;
+        }
+        _fadeMaskHeight = height;
+        _fadeMaskFade = fade;
         double edge = 1 - fade / height;
         var mask = new LinearGradientBrush
         {
@@ -539,6 +672,7 @@ internal sealed class LaunchpadWindow : Window
             },
         };
         mask.Freeze();
+        _fadeMask = mask;
         _scroll.OpacityMask = mask;
     }
 
@@ -578,38 +712,109 @@ internal sealed class LaunchpadWindow : Window
         // 启动台一关，挂在它上面的右键菜单也要跟着走，
         // 否则桌面上会留一个点不掉的浮层（用户报的"启动台关了菜单还在"）。
         // 走 CloseAllOpen 而不是 _menu.Close()：它会把整棵树关掉并释放窗口（Close 只隐藏）。
+        _reuseTimer?.Stop();
+        if (ReferenceEquals(_reuse, this)) _reuse = null;
         PopMenu.CloseAllOpen();
         _menu = null;
-        _cancel.Cancel();
+        try { _cancel.Cancel(); } catch (ObjectDisposedException) { }
         _cancel.Dispose();
         _list.Items.Clear();
         _tilesByEntry.Clear();
         _outsideWatch?.Dispose();
         _outsideWatch = null;
+        _frost.Source = null;   // 关掉窗口立刻松开抓屏磨砂位图，不等 GC
         _shadow.Close(); // 投影必须一起收走，否则桌面上留一圈灰边
+        SetOpenNotified(false);
         base.OnClosed(e);
     }
 
-    /// <summary>Esc、启动、点外面、Alt+F4 都走这里。</summary>
+    /// <summary>Esc、启动、点外面、Alt+F4 都走这里：主程序内先隐藏留作复用，闲置 60 秒再真正销毁。</summary>
     public new void Close()
     {
-        // 已经请求过关闭：说明上一次多半卡住了，直接硬关（这就是"关不掉"的根因）
-        if (_closing)
+        if (_forceClose || (_closing && !IsVisible)) return;
+        _closing = true;
+        _closeWatchdog.Stop();
+        _cancel.Cancel();
+        StopScrollAnimation();
+
+        // --launchpad 独立进程关窗即退出；窗口还没建出来时不缓存直接关。
+        if (Standalone || _hwnd == IntPtr.Zero || !IsLoaded)
         {
-            _closeWatchdog.Stop();
             CloseNow();
             return;
         }
+        HideAndCache();
+    }
+
+    /// <summary>复用隐藏中的窗口：不重建 HWND/视觉树，重置搜索、选中与展开态后走原来的 Start 流程。</summary>
+    void Reopen()
+    {
+        _reuseTimer?.Stop();
+        _forceClose = false;
+        _closing = false;
+        _cancel = new CancellationTokenSource();
+        _openStartTick = Environment.TickCount64;
+        _expandedCategories.Clear();
+        _selected = -1;
+        _hovered = -1;
+        _scanning = true; // 清空上次搜索词时先压住 OnSearchChanged 的 ApplyFilter，由 Start 统一分段
+        _dialogOpen = false;
+        _search.Text = "";
+        ApplyCachedPrefs();
+        _ = RefreshUiPrefsAsync();
+        Start();
+    }
+
+    void HideAndCache()
+    {
+        PopMenu.CloseAllOpen();
+        _menu = null;
+        _shown = false;
+        _outsideWatch?.Dispose();
+        _outsideWatch = null;
+        _frost.Source = null;   // 立刻松开抓屏磨砂位图，不等 GC
+        _shadow.Hide();         // 投影跟面板一起藏（句柄保留，下次 Show 直接复用）
+        Hide();                 // 保留 HWND 和已建好的磁贴视觉树，下次 F4 直接 Show
+        if (ReferenceEquals(_open, this)) _open = null;
+        if (!_forceClose) _reuse = this;
+        SetOpenNotified(false);
+        EnsureReuseTimer().Start();
+        Log.Info("Launchpad: hidden for reuse");
+    }
+
+    void CloseForReal()
+    {
+        if (_forceClose) return;
         _closing = true;
-        _cancel.Cancel();
+        try { _cancel.Cancel(); } catch (ObjectDisposedException) { }
+        if (ReferenceEquals(_reuse, this)) _reuse = null;
+        if (ReferenceEquals(_open, this)) _open = null;
         CloseNow();
+    }
+
+    System.Windows.Threading.DispatcherTimer EnsureReuseTimer()
+    {
+        if (_reuseTimer is null)
+        {
+            _reuseTimer = new System.Windows.Threading.DispatcherTimer { Interval = ReuseIdleTimeout };
+            _reuseTimer.Tick += (_, _) =>
+            {
+                _reuseTimer.Stop();
+                if (!IsVisible && !_forceClose)
+                {
+                    Log.Info("Launchpad: closing cached window after 3 min idle");
+                    CloseForReal();
+                }
+            };
+        }
+        return _reuseTimer;
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!_closing)
+        if (!_forceClose)
         {
-            e.Cancel = true; // 外部发来的关闭（Alt+F4 / WM_CLOSE）也走我们自己这一套收尾
+            e.Cancel = true; // 外部发来的关闭（Alt+F4 / WM_CLOSE）也走隐藏复用这一套收尾
             Close();
             return;
         }
@@ -618,7 +823,10 @@ internal sealed class LaunchpadWindow : Window
 
     void CloseNow()
     {
+        _forceClose = true;
+        _closing = true;
         _closeWatchdog.Stop();
+        _reuseTimer?.Stop();
         StopScrollAnimation();
         base.Close();
     }
@@ -629,6 +837,7 @@ internal sealed class LaunchpadWindow : Window
     async void Start()
     {
         var token = _cancel.Token;
+        _lastOpenReusedList = false;
 
         // 先复用上次已带图标的条目：首帧同步把图标填好，零空图；后台再刷新图标与扫描列表。
         var warm = LaunchpadModel.LoadWarm();
@@ -637,7 +846,7 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {warm.Count} warm apps");
             _all = warm;
             _scanning = false;
-            ApplyFilter();
+            if (!TryReuseBuiltList(warm)) ApplyFilter();
             ShowLaunchpad();
             LoadIcons(token);
             _ = RefreshFromScanAsync(token);
@@ -651,7 +860,7 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {cached.Count} cached apps");
             _all = cached;
             _scanning = false;
-            ApplyFilter();
+            if (!TryReuseBuiltList(cached)) ApplyFilter();
             ShowLaunchpad();
             LoadIcons(token);
             _ = RefreshFromScanAsync(token);
@@ -664,7 +873,7 @@ internal sealed class LaunchpadWindow : Window
 
         try
         {
-            _all = await Task.Run(LaunchpadModel.Scan, token);
+            _all = await Task.Run(() => LaunchpadModel.Scan(token), token);
         }
         catch (OperationCanceledException)
         {
@@ -686,7 +895,7 @@ internal sealed class LaunchpadWindow : Window
     /// <summary>抓屏 → 投影窗 → 面板窗，然后钉回置顶带最上面。</summary>
     void ShowLaunchpad()
     {
-        OpenChanged?.Invoke(true);
+        SetOpenNotified(true);
 
         try
         {
@@ -696,15 +905,21 @@ internal sealed class LaunchpadWindow : Window
             try { SetFrost(CaptureFrost(rect)); }
             catch (Exception ex) { Log.Error(ex, "Preparing the launchpad backdrop"); }
             capture.Stop();
-            _shadow.Show();   // 投影窗先出句柄，面板要挂在它上面
+            _shadow.Show();   // 投影窗先出句柄，面板要挂在它上面（复用时也是重新 Show）
             Show();
+            _shown = true;
+            Place();          // 复用实例再次 Show 时确保位置仍贴合面板矩形
             PinTopmost();
-            Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, process {Environment.TickCount64 - _startedAt}ms)");
+            if (_hwnd != IntPtr.Zero) _outsideWatch ??= new OutsideClickWatcher(_hwnd, OnOutsideClick);
+            UpdateThumb();
+            UpdateListFade();
+            FocusSearch();
+            Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, list {(_lastOpenReusedList ? "reused" : "rebuilt")}, process {Environment.TickCount64 - _startedAt}ms)");
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Showing the Launchpad");
-            Close();
+            CloseForReal();
         }
     }
 
@@ -717,7 +932,7 @@ internal sealed class LaunchpadWindow : Window
         for (int attempt = 1; attempt <= 3; attempt++)
         {
             if (attempt > 1) System.Threading.Thread.Sleep(40);
-            if (ScreenFrost.Capture(rect, divisor: 3, blurRadius: 28) is { } frost) return frost;
+            if (ScreenFrost.Capture(rect, divisor: 6, blurRadius: 46) is { } frost) return frost;
             Log.Info($"Launchpad: screen capture returned nothing (attempt {attempt})");
         }
         return null;
@@ -729,12 +944,30 @@ internal sealed class LaunchpadWindow : Window
         _frost.Visibility = blurred is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    /// <summary>后台重扫开始菜单：结果和缓存不同就替换并重绘；同时刷新缓存文件。</summary>
+    // 全量扫描节流与单飞：热启动台已经有 warm/磁盘缓存列表可显示，不必每次按 F4 都重扫一遍 UWP/快捷方式。
+    static int _fullScanInFlight;
+    static long _lastFullScanCompletedUtcTicks;
+    static readonly TimeSpan FullScanMinInterval = TimeSpan.FromMinutes(5);
+
+    /// <summary>后台重扫开始菜单：结果和缓存不同就替换并重绘；同时刷新缓存文件。单飞 + 5 分钟节流 + 关窗即取消。</summary>
     async Task RefreshFromScanAsync(CancellationToken token)
     {
+        if (Interlocked.CompareExchange(ref _fullScanInFlight, 1, 0) != 0)
+        {
+            Log.Info("Launchpad: full scan skipped (another scan is already running)");
+            return;
+        }
         try
         {
-            var scanned = await Task.Run(LaunchpadModel.Scan, token);
+            var lastTicks = Interlocked.Read(ref _lastFullScanCompletedUtcTicks);
+            if (lastTicks != 0 && DateTime.UtcNow - new DateTime(lastTicks, DateTimeKind.Utc) < FullScanMinInterval)
+            {
+                Log.Info("Launchpad: full scan skipped (refreshed less than 5 minutes ago)");
+                return;
+            }
+
+            var scanned = await Task.Run(() => LaunchpadModel.Scan(token), token);
+            Interlocked.Exchange(ref _lastFullScanCompletedUtcTicks, DateTime.UtcNow.Ticks);
             if (token.IsCancellationRequested || _closing) return;
 
             bool changed = scanned.Count != _all.Count
@@ -765,10 +998,15 @@ internal sealed class LaunchpadWindow : Window
         {
             Log.Error(ex, "Refreshing the Launchpad from a fresh scan");
         }
+        finally
+        {
+            Interlocked.Exchange(ref _fullScanInFlight, 0);
+        }
     }
 
     void FocusSearch()
     {
+        if (_closing || _forceClose || !IsVisible) return;
         Activate();
         _search.Focus();
         Keyboard.Focus(_search);
@@ -815,7 +1053,7 @@ internal sealed class LaunchpadWindow : Window
     void OnSearchChanged()
     {
         _placeholder.Visibility = _search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_scanning) return;
+        if (_scanning || _closing || _forceClose) return;
         ApplyFilter();
     }
 
@@ -890,6 +1128,10 @@ internal sealed class LaunchpadWindow : Window
         _hovered = -1;
         if (double.IsNaN(anchorY)) Rebuild(preserveOffset: preserveScroll);
         else Rebuild(new Anchor(keepAt, anchorY));
+        _builtQuery = query;
+        _builtExpandedAny = _expandedCategories.Count > 0;
+        _builtPrefsSig = _prefsSig;
+        _builtEntries = _all.ToList();
     }
 
     /// <summary>重建列表时要钉住的那一段（见 <see cref="Rebuild"/>）。</summary>

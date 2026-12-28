@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
@@ -256,7 +257,13 @@ internal static class ShellItems
     /// 用一次 Shell.Application 晚绑定 —— 和 <see cref="LaunchpadModel.ShortcutTargets"/> 同一套做法，
     /// 不值得为 200 来条枚举再写一个 IShellItem 的 COM 声明。调用方在后台线程跑。
     /// </summary>
-    public static List<(string Name, string Aumid)> AppsFolderApps()
+    /// <param name="includeAumid">true = 保留该 AUMID；false = 在读 .Name 之前直接跳过。注意只传"要不要保留"，别传"是不是垃圾"。</param>
+    /// <param name="knownNames">磁盘缓存里已知的 AUMID → 显示名：命中时不调 .Name（避免为读名字触发 MRT .pri 资源解析）。</param>
+    /// <param name="token">窗口关闭时立即中止枚举，避免后台继续解析剩余 UWP 应用。</param>
+    public static List<(string Name, string Aumid)> AppsFolderApps(
+        Func<string, bool>? includeAumid = null,
+        IReadOnlyDictionary<string, string>? knownNames = null,
+        CancellationToken token = default)
     {
         var result = new List<(string, string)>();
         object? shell = null, folder = null, items = null;
@@ -272,18 +279,33 @@ internal static class ShellItems
 
             var itemsType = items.GetType();
             int count = Convert.ToInt32(itemsType.InvokeMember("Count", System.Reflection.BindingFlags.GetProperty, null, items, null));
+            int skippedByAumid = 0;
             for (int i = 0; i < count; i++)
             {
+                token.ThrowIfCancellationRequested();
                 object? item = null;
                 try
                 {
                     item = itemsType.InvokeMember("Item", System.Reflection.BindingFlags.InvokeMethod, null, items, [i]);
                     if (item is null) continue;
-                    var name = item.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
-                    var aumid = item.GetType().InvokeMember("Path", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
-                    if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(aumid))
+                    var itemType = item.GetType();
+                    // 关键顺序：.Name 对 UWP 项会触发 MrmCore 解析 .pri 并常驻原生缓存，先用 .Path(AUMID) 筛掉非目标项。
+                    var aumid = itemType.InvokeMember("Path", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
+                    if (string.IsNullOrWhiteSpace(aumid)) continue;
+                    if (includeAumid is not null && !includeAumid(aumid.Trim()))
+                    {
+                        skippedByAumid++;
+                        continue;
+                    }
+                    string? name = null;
+                    if (knownNames is not null && knownNames.TryGetValue(aumid.Trim(), out var known) && !string.IsNullOrWhiteSpace(known))
+                        name = known;
+                    else
+                        name = itemType.InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
+                    if (!string.IsNullOrWhiteSpace(name))
                         result.Add((name.Trim(), aumid.Trim()));
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     Log.Info($"AppsFolder item {i} skipped: {ex.Message}");
@@ -293,7 +315,9 @@ internal static class ShellItems
                     if (item is not null && Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
                 }
             }
+            Log.Info($"AppsFolder: enumerated {result.Count} candidates of {count} items ({skippedByAumid} skipped by AUMID before Name)");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             Log.Error(ex, "Listing shell:AppsFolder");
@@ -339,34 +363,44 @@ internal static class ShellItems
                 biBitCount = 32,
             },
         };
-        var px = new byte[w * h * 4];
-        var dc = GetDC(IntPtr.Zero);
+        // 像素缓冲走 ArrayPool 复用：256px 一张就 256KB（超 85KB 进 LOH），批量解图标反复 new 会把 LOH 切碎。
+        int length = w * h * 4;
+        byte[] px = ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            if (GetDIBits(dc, hbm, 0, (uint)h, px, ref bmi, 0) == 0) return null;
+            var dc = GetDC(IntPtr.Zero);
+            try
+            {
+                if (GetDIBits(dc, hbm, 0, (uint)h, px, ref bmi, 0) == 0) return null;
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, dc);
+            }
+
+            bool hasAlpha = false, premultiplied = true;
+            for (int i = 0; i < length; i += 4)
+            {
+                byte a = px[i + 3];
+                if (a != 0) hasAlpha = true;
+                if (px[i] > a || px[i + 1] > a || px[i + 2] > a) premultiplied = false;
+            }
+            if (!hasAlpha)
+            {
+                for (int i = 3; i < length; i += 4) px[i] = 255;
+                premultiplied = true;
+            }
+
+            // BitmapSource.Create 同步把像素拷进 WIC 位图，随后即可归还池化数组。
+            var src = BitmapSource.Create(w, h, 96, 96,
+                premultiplied ? PixelFormats.Pbgra32 : PixelFormats.Bgra32, null, px, w * 4);
+            src.Freeze();
+            return src;
         }
         finally
         {
-            ReleaseDC(IntPtr.Zero, dc);
+            ArrayPool<byte>.Shared.Return(px);
         }
-
-        bool hasAlpha = false, premultiplied = true;
-        for (int i = 0; i < px.Length; i += 4)
-        {
-            byte a = px[i + 3];
-            if (a != 0) hasAlpha = true;
-            if (px[i] > a || px[i + 1] > a || px[i + 2] > a) premultiplied = false;
-        }
-        if (!hasAlpha)
-        {
-            for (int i = 3; i < px.Length; i += 4) px[i] = 255;
-            premultiplied = true;
-        }
-
-        var src = BitmapSource.Create(w, h, 96, 96,
-            premultiplied ? PixelFormats.Pbgra32 : PixelFormats.Bgra32, null, px, w * 4);
-        src.Freeze();
-        return src;
     }
 
     /// <summary>
@@ -379,41 +413,49 @@ internal static class ShellItems
         var fmtSrc = src.Format == PixelFormats.Pbgra32 || src.Format == PixelFormats.Bgra32
             ? src
             : new FormatConvertedBitmap(src, PixelFormats.Pbgra32, null, 0);
-        var px = new byte[w * h * 4];
-        fmtSrc.CopyPixels(px, w * 4, 0);
-
-        // Some shell icons are resized by Windows from a much smaller source and pick up a
-        // faint halo (alpha in the tens, not zero) along the outer edge of the requested canvas.
-        // A low threshold here counts that halo as "content" and the icon never gets cropped
-        // and enlarged, so this only counts pixels that are meaningfully opaque.
-        int minX = w, minY = h, maxX = -1, maxY = -1;
-        for (int y = 0; y < h; y++)
+        int length = w * h * 4;
+        byte[] px = ArrayPool<byte>.Shared.Rent(length);
+        try
         {
-            int row = y * w * 4;
-            for (int x = 0; x < w; x++)
+            fmtSrc.CopyPixels(px, w * 4, 0);
+
+            // Some shell icons are resized by Windows from a much smaller source and pick up a
+            // faint halo (alpha in the tens, not zero) along the outer edge of the requested canvas.
+            // A low threshold here counts that halo as "content" and the icon never gets cropped
+            // and enlarged, so this only counts pixels that are meaningfully opaque.
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
             {
-                if (px[row + x * 4 + 3] <= 127) continue;
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
+                int row = y * w * 4;
+                for (int x = 0; x < w; x++)
+                {
+                    if (px[row + x * 4 + 3] <= 127) continue;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
             }
+            if (maxX < 0) return src;
+
+            double boxW = maxX - minX + 1, boxH = maxY - minY + 1;
+            double k = size * fill / Math.Max(boxW, boxH);
+            double cx = (minX + boxW / 2) * k, cy = (minY + boxH / 2) * k;
+
+            var visual = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+            using (var dc = visual.RenderOpen())
+            {
+                dc.DrawImage(src, new Rect(size / 2.0 - cx, size / 2.0 - cy, w * k, h * k));
+            }
+            var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            rtb.Freeze();
+            return rtb;
         }
-        if (maxX < 0) return src;
-
-        double boxW = maxX - minX + 1, boxH = maxY - minY + 1;
-        double k = size * fill / Math.Max(boxW, boxH);
-        double cx = (minX + boxW / 2) * k, cy = (minY + boxH / 2) * k;
-
-        var visual = new DrawingVisual();
-        RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
-        using (var dc = visual.RenderOpen())
+        finally
         {
-            dc.DrawImage(src, new Rect(size / 2.0 - cx, size / 2.0 - cy, w * k, h * k));
+            ArrayPool<byte>.Shared.Return(px);
         }
-        var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(visual);
-        rtb.Freeze();
-        return rtb;
     }
 }

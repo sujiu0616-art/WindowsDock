@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
@@ -232,35 +233,42 @@ internal static class IconArt
             if (bmp is null) return null;
             if (bmp.Format != PixelFormats.Bgra32)
                 bmp = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
-            int w = bmp.PixelWidth, h = bmp.PixelHeight, stride = w * 4;
-            var px = new byte[stride * h];
-            bmp.CopyPixels(px, stride, 0);
-            int total = w * h, opaque = 0, clear = 0, counted = 0;
-            double lumaSum = 0;
-            for (int i = 0; i < px.Length; i += 4)
+            int w = bmp.PixelWidth, h = bmp.PixelHeight, stride = w * 4, length = stride * h;
+            byte[] px = ArrayPool<byte>.Shared.Rent(length);
+            try
             {
-                byte a = px[i + 3];
-                if (a <= 8) { clear++; continue; }
-                if (a < 24) continue;                  // 半透明抗锯齿边：不参与判定
-                byte b = px[i], g = px[i + 1], r = px[i + 2];
-                byte lo = Math.Min(r, Math.Min(g, b)), hi = Math.Max(r, Math.Max(g, b));
-                if (hi - lo > 28) return null;         // 带色：不是单色 glyph
-                lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                counted++;
-                if (a >= 128) opaque++;
+                bmp.CopyPixels(px, stride, 0);
+                int total = w * h, opaque = 0, clear = 0, counted = 0;
+                double lumaSum = 0;
+                for (int i = 0; i < length; i += 4)
+                {
+                    byte a = px[i + 3];
+                    if (a <= 8) { clear++; continue; }
+                    if (a < 24) continue;                  // 半透明抗锯齿边：不参与判定
+                    byte b = px[i], g = px[i + 1], r = px[i + 2];
+                    byte lo = Math.Min(r, Math.Min(g, b)), hi = Math.Max(r, Math.Max(g, b));
+                    if (hi - lo > 28) return null;         // 带色：不是单色 glyph（finally 归还池数组）
+                    lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    counted++;
+                    if (a >= 128) opaque++;
+                }
+                // 必须是"透明底上的浅色图形"：整体够亮（抗锯齿边可能偏灰，所以看均值而不是逐像素全白）、
+                // 既有实在的图形面积、又有足够透明背景。
+                if (counted == 0 || lumaSum / counted < 0.72 * 255) return null;
+                if (opaque < total * 0.02 || clear < total * 0.25) return null;
+                var ink = Color.FromRgb(0x1A, 0x1A, 0x1A);
+                for (int i = 0; i < length; i += 4)
+                {
+                    px[i] = ink.B; px[i + 1] = ink.G; px[i + 2] = ink.R;   // alpha 保留，抗锯齿不变
+                }
+                var result = BitmapSource.Create(w, h, bmp.DpiX, bmp.DpiY, PixelFormats.Bgra32, null, px, stride);
+                result.Freeze();
+                return result;
             }
-            // 必须是"透明底上的浅色图形"：整体够亮（抗锯齿边可能偏灰，所以看均值而不是逐像素全白）、
-            // 既有实在的图形面积、又有足够透明背景。
-            if (counted == 0 || lumaSum / counted < 0.72 * 255) return null;
-            if (opaque < total * 0.02 || clear < total * 0.25) return null;
-            var ink = Color.FromRgb(0x1A, 0x1A, 0x1A);
-            for (int i = 0; i < px.Length; i += 4)
+            finally
             {
-                px[i] = ink.B; px[i + 1] = ink.G; px[i + 2] = ink.R;   // alpha 保留，抗锯齿不变
+                ArrayPool<byte>.Shared.Return(px);
             }
-            var result = BitmapSource.Create(w, h, bmp.DpiX, bmp.DpiY, PixelFormats.Bgra32, null, px, stride);
-            result.Freeze();
-            return result;
         }
         catch { return null; }
     }
@@ -375,40 +383,47 @@ internal static class IconArt
             if (bmp is null) return null;
             int w = bmp.PixelWidth, h = bmp.PixelHeight;
             int stride = w * 4;
-            var px = new byte[stride * h];
-            bmp.CopyPixels(px, stride, 0);
-
-            // 量化后的颜色 -> (计数, 原始 r, g, b 累加)
-            var buckets = new Dictionary<int, (int Count, long R, long G, long B)>();
-
-            void Add(int x, int y)
+            byte[] px = ArrayPool<byte>.Shared.Rent(stride * h);
+            try
             {
-                int i = y * stride + x * 4;
-                if (px[i + 3] < 250) return;          // 只要完全实心的，避开抗锯齿边
-                byte b = px[i], g = px[i + 1], r = px[i + 2];
-                int key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4);
-                var cur = buckets.TryGetValue(key, out var v) ? v : (0, 0L, 0L, 0L);
-                buckets[key] = (cur.Item1 + 1, cur.Item2 + r, cur.Item3 + g, cur.Item4 + b);
-            }
+                bmp.CopyPixels(px, stride, 0);
 
-            for (int y = 0; y < h; y += 2)
-            {
-                for (int x = 0; x < w / 4; x++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
-                for (int x = w - 1; x >= w * 3 / 4; x--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
-            }
-            for (int x = 0; x < w; x += 2)
-            {
-                for (int y = 0; y < h / 4; y++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
-                for (int y = h - 1; y >= h * 3 / 4; y--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
-            }
+                // 量化后的颜色 -> (计数, 原始 r, g, b 累加)
+                var buckets = new Dictionary<int, (int Count, long R, long G, long B)>();
 
-            if (buckets.Count == 0) return null;
-            var best = buckets.OrderByDescending(kv => kv.Value.Count).First().Value;
-            if (best.Count < 4) return null;     // 边缘几乎没有稳定的实色：不填
-            return Color.FromRgb(
-                (byte)(best.R / best.Count),
-                (byte)(best.G / best.Count),
-                (byte)(best.B / best.Count));
+                void Add(int x, int y)
+                {
+                    int i = y * stride + x * 4;
+                    if (px[i + 3] < 250) return;          // 只要完全实心的，避开抗锯齿边
+                    byte b = px[i], g = px[i + 1], r = px[i + 2];
+                    int key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4);
+                    var cur = buckets.TryGetValue(key, out var v) ? v : (0, 0L, 0L, 0L);
+                    buckets[key] = (cur.Item1 + 1, cur.Item2 + r, cur.Item3 + g, cur.Item4 + b);
+                }
+
+                for (int y = 0; y < h; y += 2)
+                {
+                    for (int x = 0; x < w / 4; x++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                    for (int x = w - 1; x >= w * 3 / 4; x--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                }
+                for (int x = 0; x < w; x += 2)
+                {
+                    for (int y = 0; y < h / 4; y++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                    for (int y = h - 1; y >= h * 3 / 4; y--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                }
+
+                if (buckets.Count == 0) return null;
+                var best = buckets.OrderByDescending(kv => kv.Value.Count).First().Value;
+                if (best.Count < 4) return null;     // 边缘几乎没有稳定的实色：不填
+                return Color.FromRgb(
+                    (byte)(best.R / best.Count),
+                    (byte)(best.G / best.Count),
+                    (byte)(best.B / best.Count));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(px);
+            }
         }
         catch { return null; }
     }

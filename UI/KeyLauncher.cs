@@ -101,10 +101,21 @@ internal static class KeyLauncher
 
     static bool KeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
+    /// <summary>
+    /// 按键值落盘的诊断日志只在 Debug 构建允许开启。正式版即使传了 --keylog 也不记 vkCode，
+    /// 否则用户开着它输入密码或聊天内容时会明文落进 log.txt。
+    /// </summary>
+    internal static bool ResolveKeyLog(bool requested, bool debugBuild) => requested && debugBuild;
+
     public static void Install(int boundKey, bool keyLog)
     {
+#if DEBUG
+        const bool debugBuild = true;
+#else
+        const bool debugBuild = false;
+#endif
         _boundKey = boundKey;
-        _keyLog = keyLog;
+        _keyLog = ResolveKeyLog(keyLog, debugBuild);
         if (_thread is not null && _hook != IntPtr.Zero) return;
         if (_thread is not null && _hook == IntPtr.Zero) _thread = null;   // 钩子丢了：重建线程
 

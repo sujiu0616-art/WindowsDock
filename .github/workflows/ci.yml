@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-publish:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore WindowsDock.slnx
+      - name: Build (Release)
+        run: dotnet build WindowsDock.slnx -c Release --no-restore --nologo
+      - name: Test
+        run: dotnet test tests/WindowsDock.Tests/WindowsDock.Tests.csproj -c Release --no-build --nologo
+      - name: Publish self-contained payload (what installer/build-setup.ps1 packages)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "windowsdock-selfcontained"
+          dotnet publish WindowsDock.csproj -c Release -r win-x64 --self-contained true -o $out --nologo
+          if ($LASTEXITCODE -ne 0) { throw "self-contained publish failed: $LASTEXITCODE" }
+          foreach ($required in @("WindowsDock.exe", "WindowsDock.dll", "coreclr.dll", "PresentationFramework.dll")) {
+            $p = Join-Path $out $required
+            if (-not (Test-Path -LiteralPath $p)) { throw "missing publish file: $required" }
+          }
+      - name: Verify installer project files exist
+        run: |
+          foreach ($required in @("installer\WindowsDock.iss", "installer\build-setup.ps1", "installer\sign.ps1", "installer\license.rtf")) {
+            if (-not (Test-Path -LiteralPath $required)) { throw "missing installer file: $required" }
+          }

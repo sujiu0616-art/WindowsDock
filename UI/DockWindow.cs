@@ -323,18 +323,28 @@ internal sealed class DockWindow : Window
         if (Interlocked.CompareExchange(ref _compacting, 1, 0) != 0) return;
         _ = Task.Run(() =>
         {
-            try { Core.Memory.Compact(); }
+            try
+            {
+                Core.Memory.Compact();
+                Log.Info($"Memory: compact done -> {Diagnostics.Resources()}");
+            }
             catch (Exception ex) { Log.Error(ex, "Compacting memory"); }
             finally { Interlocked.Exchange(ref _compacting, 0); }
         });
     }
 
+    /// <summary>启动台关闭后重新计时的 45 秒延迟清理：期间再开启动台就取消，保证热图标秒开不被拆。</summary>
+    void ScheduleIdleCleanup()
+    {
+        _idleTrim.Stop();
+        _idleTrim.Start();
+    }
+
     ForegroundWatcher? _foregroundWatcher;   // 前台/尺寸变化即时触发全屏检测
     ZOrderWatcher? _zOrderWatcher;           // 别的置顶窗口被激活/重排时立即把岛顶回最前
     readonly DispatcherTimer _fullscreenCheck = new() { Interval = TimeSpan.FromMilliseconds(120) };   // 120ms：全屏入场要"跟手"，500ms 会明显慢半拍
-    // 岛在屏上时高频（15ms）检查是否有别的置顶窗口（如 ZCode）被激活后压到岛上；
-    // 只做廉价的 z-order 检查，真的被压住才 SetWindowPos，不做盲目的周期性重排。
-    readonly DispatcherTimer _islandTopGuard = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
+    // 2026-12-28：原 15ms _islandTopGuard 已删。置顶被抢已有 _foregroundWatcher / _zOrderWatcher 事件即时触发
+    // EnsureMusicIslandOnTop，轮询侧保留 120ms _fullscreenCheck 兜底即可；15ms 每拍遍历置顶 z 序链表是纯空转。
     readonly DispatcherTimer _followTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
 
     /// <summary>Win+D / 显示桌面 / 别的程序把我们的窗口藏起来时，用它自己找回来。</summary>
@@ -346,7 +356,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     readonly DispatcherTimer _gameDebounce = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    /// <summary>空闲时把工作集交还系统的计时器（见 Core/Memory.cs）。</summary>
+    /// <summary>启动台关闭后的单次延迟真清理计时器（只在关闭后启动，见 ScheduleIdleCleanup）。</summary>
     readonly DispatcherTimer _idleTrim = new();
     int _edgeDwell;
 
@@ -515,7 +525,6 @@ internal sealed class DockWindow : Window
         _fullscreenCheck.Tick += (_, _) => CheckDesktopEdgeReveal();
         _fullscreenCheck.Tick += (_, _) => SyncDockTopmost();
         _fullscreenCheck.Tick += (_, _) => EnsurePlateTopmost();
-        _islandTopGuard.Tick += (_, _) => EnsureMusicIslandOnTop();
         _fullscreenCheck.Tick += (_, _) => UpdateIslandCoverage();
         _fullscreenCheck.Tick += (_, _) => WatchIslandHold();
         _fullscreenCheck.Tick += (_, _) => PlaceDockAboveIsland();
@@ -665,14 +674,18 @@ internal sealed class DockWindow : Window
             }
         };
 
-        // 空闲 trim：20 秒没动画、没菜单、启动台没开，就把工作集交还系统
-        _idleTrim.Interval = TimeSpan.FromSeconds(20);
+        // 延迟真清理（学 Smooth 的关面板延迟 Trim）：只在启动台关闭后计时 45 秒，期间没再开、也没动画/菜单/拖动才跑。
+        // 不再每 20 秒 EmptyWorkingSet：那只压工作集数字、不减私有字节，还把热页换出去导致下次交互 page-in 卡顿。
+        _idleTrim.Interval = TimeSpan.FromSeconds(45);
         _idleTrim.Tick += (_, _) =>
         {
+            _idleTrim.Stop();
             if (_animating || _menuOpen || _launchpadOpen || _dragging) return;
-            Core.Memory.Trim();
+            int released = LaunchpadModel.ReleaseWarmIcons();
+            int kept = Icons.TrimMemory(48);
+            Log.Info($"Memory: idle cleanup released {released} warm icons, icon cache kept {kept}; before: {Diagnostics.Resources()}");
+            CompactInBackground();
         };
-        _idleTrim.Start();
         _settleTimer.Tick += (_, _) =>
         {
             // Monitors and Explorer settle a few seconds after waking up: look once more.
@@ -971,7 +984,6 @@ internal sealed class DockWindow : Window
         _zOrderWatcher?.Dispose();
         _zOrderWatcher = null;
         _fullscreenCheck.Stop();
-        _islandTopGuard.Stop();
         _trashTimer?.Stop();
         _trashTimer = null;
         _trashWatch?.Dispose();
@@ -1010,13 +1022,16 @@ internal sealed class DockWindow : Window
             _launchpadOpen = open;
             if (open)
             {
+                // 又打开了：取消上次关闭后排的 45 秒清理，热图标全部留给当前会话
+                _idleTrim.Stop();
                 SetHovered(false);
             }
             else
             {
                 SchedulePlace();
-                // 启动台一关就把 77 个图标位图早点还掉（实测从 214MB 回落到 120MB 私有内存）
-                Dispatcher.BeginInvoke(new Action(CompactInBackground), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                // 不在每次关闭时立即紧凑 GC：实测用户 13 秒连按 F4 会触发 ~30 次全量 GC，白白烧 CPU 并切碎 LOH。
+                // 临时磁贴对象交给常规分代 GC；只排 45 秒安静后的单次延迟清理（断开 warm/图标缓存 + 压 LOH + 整理原生堆）。
+                ScheduleIdleCleanup();
             }
         }
         catch (Exception ex)
@@ -3618,8 +3633,8 @@ internal sealed class DockWindow : Window
             return;
         }
         if (_musicIsland is not { IsShown: true }) return;
-        if (IsIslandEmbedded(CurrentDisplay()) && !_dockTopmost) { _islandTopGuard.Stop(); return; }
-        if (!_islandGateAllowed) { _islandTopGuard.Stop(); return; }
+        if (IsIslandEmbedded(CurrentDisplay()) && !_dockTopmost) return;
+        if (!_islandGateAllowed) return;
         CheckIslandOverlayGate();
         if (!_islandGateAllowed) return;
         EnsureMusicIslandOnTop();
@@ -3628,24 +3643,15 @@ internal sealed class DockWindow : Window
     void EnsureMusicIslandOnTop(bool force = false)
     {
         var island = _musicIsland;
-        if (island is null || !island.IsShown)
-        {
-            _islandTopGuard.Stop();
-            return;
-        }
+        if (island is null || !island.IsShown) return;
         // 岛正在让位/隐藏（含外部置顶浮层抢位）时不要继续抢 z 序，否则每次浮层自抬都会触发
         // 一轮 SetWindowPos 来回顶，岛和浮层一起闪。
-        if (!_islandGateAllowed)
-        {
-            _islandTopGuard.Stop();
-            return;
-        }
+        if (!_islandGateAllowed) return;
         if (IsIslandEmbedded(CurrentDisplay()))
         {
             island.SetTopmost(_dockTopmost);
-            if (!_dockTopmost) { _islandTopGuard.Stop(); return; }
+            if (!_dockTopmost) return;
         }
-        if (!_islandTopGuard.IsEnabled) _islandTopGuard.Start();
         // LostTopmost：被外部的 HWND_NOTOPMOST 降成普通窗口后，岛落到应用窗口后面 ——
         // 只看"上面压着的置顶窗口"永远发现不了这种情形。
         // HasOtherTopmostAbove：别的应用置顶窗口即使此刻不重叠，只要排在岛上面就先预先把岛顶回去，

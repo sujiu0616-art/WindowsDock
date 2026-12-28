@@ -62,7 +62,7 @@ internal sealed class LaunchpadEntry
     /// <summary>拼音首字母 / 拉丁词首字母（"wx" → 微信）。</summary>
     public string Initials { get; }
 
-    /// <summary>256 px 图标；后台线程填，填好之前是 null。</summary>
+    /// <summary>128 px（<see cref="IconSize"/>）图标；后台线程填，填好之前是 null。</summary>
     public ImageSource? Icon { get; set; }
 
     /// <summary>
@@ -267,10 +267,44 @@ internal static class LaunchpadModel
         || System.IO.Directory.Exists(shortcut);
 
     // 上次已把 Target/Icon 解好的条目：下次打开启动台先同步复用，首帧就有图标，后台再刷新。
+    // 只预热首屏这一批图标（WarmKeepIcons）：以前启动就把全部条目图标解进内存并永久留在 _warm，
+    // 用户从不打开启动台也背着整块位图，开了再关也回收不掉。
+    const int WarmKeepIcons = 36;
+    static readonly object _warmGate = new();
     static List<LaunchpadEntry>? _warm;
 
-    /// <summary>已带图标的条目（可能为 null）。只读使用，调用方不要修改里面的字段顺序。</summary>
-    public static List<LaunchpadEntry>? LoadWarm() => _warm;
+    /// <summary>已带图标的条目（可能为 null）。返回列表浅拷贝，调用方改顺序不影响内部快照。</summary>
+    public static List<LaunchpadEntry>? LoadWarm()
+    {
+        lock (_warmGate) return _warm?.ToList();
+    }
+
+    /// <summary>当前 warm 快照里持有图标的条数（诊断统计用）。</summary>
+    public static int WarmIconCount
+    {
+        get { lock (_warmGate) return _warm?.Count(e => e.Icon is not null) ?? 0; }
+    }
+
+    /// <summary>
+    /// 关闭启动台后的延迟内存清理调用：断开 warm 快照里非首屏图标的强引用（首屏留 WarmKeepIcons 张保证下次秒开有图）。
+    /// 返回释放的图标数；条目本身的名称/目标等元数据保留，下次打开仍先秒显、后台重新补图。
+    /// </summary>
+    public static int ReleaseWarmIcons(int keepFirst = WarmKeepIcons)
+    {
+        if (keepFirst < 0) keepFirst = 0;
+        lock (_warmGate)
+        {
+            if (_warm is null) return 0;
+            int released = 0;
+            for (int i = keepFirst; i < _warm.Count; i++)
+            {
+                if (_warm[i].Icon is null) continue;
+                _warm[i].Icon = null;
+                released++;
+            }
+            return released;
+        }
+    }
 
     /// <summary>应用启动后在后台预热启动台用到的表/配置/快捷方式解析，第一次打开不用在 UI 线程现算。</summary>
     public static void Prewarm()
@@ -279,9 +313,13 @@ internal static class LaunchpadModel
         {
             PinyinIndex.Warmup();
             var cached = LoadCached();
-            // 顺便把缓存条目的 Target 和图标都预先解好（Icons 内存/磁盘缓存命中时很快），
-            // 第一次点开启动台也能直接拿到带图标的条目。
-            if (cached is { Count: > 0 }) LoadIcons(cached, _ => { }, CancellationToken.None);
+            // 只给前 WarmKeepIcons 个条目预解图标（顺手填好 Target 与 warm 快照）；其余图标等真正打开时走磁盘缓存补齐，
+            // 不在启动阶段把几百张图标位图全部压进常驻内存。
+            if (cached is { Count: > 0 })
+            {
+                LoadIcons(cached.Take(WarmKeepIcons).ToList(), _ => { }, CancellationToken.None);
+                lock (_warmGate) _warm = cached;
+            }
         }
         catch (Exception ex)
         {
@@ -305,7 +343,7 @@ internal static class LaunchpadModel
         }
     }
 
-    public static List<LaunchpadEntry> Scan()
+    public static List<LaunchpadEntry> Scan(CancellationToken token = default)
     {
         var byTarget = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
         int considered = 0, skippedDistro = 0, skippedNoise = 0, skippedNotApp = 0, skippedSystem = 0, skippedSelf = 0, merged = 0, skippedHidden = 0;
@@ -313,9 +351,11 @@ internal static class LaunchpadModel
 
         foreach (var root in Folders())
         {
+            token.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
             foreach (var file in Shortcuts(root))
             {
+                token.ThrowIfCancellationRequested();
                 if (IsInStartup(file, root)) continue;
                 var name = Clean(System.IO.Path.GetFileNameWithoutExtension(file));
                 if (name.Length == 0) continue;
@@ -349,8 +389,10 @@ internal static class LaunchpadModel
         // 开始菜单那份先到先得（它有 .lnk，能"在资源管理器中显示"）。
         var taken = new HashSet<string>(byTarget.Values.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
         int packaged = 0, skippedPackaged = 0;
-        foreach (var (name, aumid) in ShellItems.AppsFolderApps())
+        token.ThrowIfCancellationRequested();
+        foreach (var (name, aumid) in ShellItems.AppsFolderApps(IsPackagedAppAumid, KnownPackagedNames(), token))
         {
+            token.ThrowIfCancellationRequested();
             var clean = Clean(name);
             if (clean.Length == 0 || IsNoise(clean) || IsHiddenName(clean) || DistroSuffix.IsMatch(clean)
                 || IsPackagedWrapper(aumid) || !taken.Add(clean))
@@ -372,6 +414,7 @@ internal static class LaunchpadModel
         int registered = 0, skippedRegistered = 0;
         foreach (var (rawName, rawPath) in RegisteredApps())
         {
+            token.ThrowIfCancellationRequested();
             string clean = Clean(rawName);
             string? exe = RegisteredIconExecutable(rawPath);
             if (clean.Length == 0 || exe is null || IsNoise(clean) || IsHiddenName(clean)
@@ -521,7 +564,32 @@ internal static class LaunchpadModel
     ///   · 剩下几个无路径的系统入口，单独列在 <see cref="PackagedNoiseAumids"/>。
     /// 真打包应用的 AUMID 形如 <c>PackageFamilyName!AppId</c>，不含任何分隔符。
     /// </summary>
-    static bool IsPackagedWrapper(string aumid) =>
+    /// <summary>真正的打包应用 AUMID：形如 PackageFamilyName!AppId（含 !），且不是路径/网址/AutoGenerated 包装。</summary>
+    internal static bool IsPackagedAppAumid(string aumid) =>
+        aumid.Contains('!', StringComparison.Ordinal) && !IsPackagedWrapper(aumid);
+
+    /// <summary>从本地缓存与 warm 快照收集已知 UWP 名字，扫描时命中就不再读 COM .Name。</summary>
+    static Dictionary<string, string> KnownPackagedNames()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Collect(IEnumerable<LaunchpadEntry>? entries)
+        {
+            if (entries is null) return;
+            foreach (var e in entries)
+            {
+                if (e.Shortcut.StartsWith(ShellItems.AppsFolder, StringComparison.OrdinalIgnoreCase)
+                    && e.Name.Length > 0)
+                {
+                    map[e.Shortcut[ShellItems.AppsFolder.Length..]] = e.Name;
+                }
+            }
+        }
+        Collect(LoadCached());
+        lock (_warmGate) Collect(_warm);
+        return map;
+    }
+
+    internal static bool IsPackagedWrapper(string aumid) =>
         aumid.StartsWith("Microsoft.AutoGenerated.", StringComparison.OrdinalIgnoreCase)
         || aumid.Contains("://", StringComparison.Ordinal)
         || aumid.StartsWith("::", StringComparison.Ordinal)
@@ -616,6 +684,10 @@ internal static class LaunchpadModel
             }
         }
 
+        // 已经有图标的 warm 条目不再重解、也不逐张回调 Dispatcher（首帧 UI 已经用了 entry.Icon）；
+        // 改图标设置走 ReloadIcon 显式刷新。只给缺图标的条目读配置、分类、解图。
+        if (entries.All(e => e.Icon is not null)) return;
+
         // 配置读一次：每条图标要按它的图标设置加工（应用设置 / 固定项的旧字段 / 自定义图标文件）。
         var config = DockConfig.LoadOrCreate();
         // 分类要按解析出来的目标判（exe 名、AUMID），所以放在目标解析之后；读一次系统注册表，很快。
@@ -629,7 +701,7 @@ internal static class LaunchpadModel
         {
             Parallel.ForEach(entries, options, entry =>
             {
-                if (token.IsCancellationRequested) return;
+                if (token.IsCancellationRequested || entry.Icon is not null) return;
                 try
                 {
                     entry.Icon = AdjustIcon(entry, config);
@@ -647,7 +719,7 @@ internal static class LaunchpadModel
         }
         // 全部解完才替换 warm 快照（取消/半途退出不会覆盖上一次完整的带图标条目）。
         if (!token.IsCancellationRequested)
-            _warm = entries as List<LaunchpadEntry> ?? entries.ToList();
+            lock (_warmGate) _warm = entries as List<LaunchpadEntry> ?? entries.ToList();
         Log.Info($"Launchpad: icons loaded for {entries.Count} apps");
     }
 

@@ -1,21 +1,35 @@
-using System.Collections.Concurrent;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace WindowsDock.Core;
 
 /// <summary>
-/// 图标缓存：同一个目标只解一次 shell 图标。
+/// 图标缓存：同一个目标在缓存期内只解一次 shell 图标。
 ///
 /// 每次新窗口出现，Dock 都会为它新建一个运行项；原来每条都要走一遍 Shell 的图标解出（COM 调用，
 /// 几十到几百毫秒，且在 UI 线程上）—— 启动应用后那一下卡顿就是这么来的。
 ///
-/// 现在有三层：内存（<see cref="Cache"/>，按 目标+样式+尺寸 分键）、磁盘（<see cref="IconCache"/>，
-/// 跨进程复用：<c>--launchpad</c> 每次都是新进程）、最后才真去解 shell 图标。
+/// 现在有三层：定容量 LRU 内存缓存（<see cref="Cache"/>，按 目标+样式+尺寸+主题 分键）、磁盘
+/// （<see cref="IconCache"/>，跨进程复用）、最后才真去解 shell 图标。
+/// 内存缓存有容量上限，闲置清理时还可以主动压小：正显示在 Dock 上的图标由 DockItem.Icon 自己持有引用，
+/// 从缓存里淘汰不会让屏幕上的图标消失或闪一下，只是把没再显示的备胎图标还掉。
 /// </summary>
 internal static class Icons
 {
-    static readonly ConcurrentDictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>常驻内存缓存上限（约 10 MB 解码位图上界）；启动台一开就是上百个图标，不能无上限留。</summary>
+    public const int MemoryCapacity = 160;
+
+    static readonly LruCache<string, ImageSource?> Cache = new(MemoryCapacity, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>当前内存缓存条数（诊断统计用）。</summary>
+    public static int CachedCount => Cache.Count;
+
+    /// <summary>把内存缓存压到指定条数（保留最近用的），返回保留后的条数。</summary>
+    public static int TrimMemory(int maxEntries)
+    {
+        Cache.TrimTo(maxEntries);
+        return Cache.Count;
+    }
 
     /// <param name="size">解码边长；0 = 用 <see cref="ShellItems.IconPixels"/>（Dock 自己的显示尺寸）。</param>
     /// <param name="hint">
@@ -31,19 +45,19 @@ internal static class Icons
         // 缓存键必须带样式、尺寸和主题：同一个目标可能分别按 "white" / "raw" 加工，也可能一边 76 px（Dock）
         // 一边 128 px（启动台），深浅模式的描边也不是同一套；只按 target 存会让先加载的那份串到后面所有请求上。
         string key = Key(target, style, size, dark);
-        if (Cache.TryGetValue(key, out var cached)) return cached;
+        if (Cache.TryGet(key, out var cached)) return cached;
 
         // 内置默认图标库优先：这 25 个 Windows/Microsoft 系统应用用随程序分发的预渲染图标，
         // 不依赖本机 shell 取图，默认外观固定。显式改成别的样式时 IconLibrary.For 返回 null，照旧现算。
         if (IconLibrary.For(target, hint, style, dark) is { } builtIn)
         {
-            Cache[key] = builtIn;
+            Cache.Set(key, builtIn);
             return builtIn;
         }
 
         if (IconCache.Load(key) is { } fromDisk)
         {
-            Cache[key] = fromDisk;
+            Cache.Set(key, fromDisk);
             return fromDisk;
         }
 
@@ -53,7 +67,7 @@ internal static class Icons
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
         if (icon is BitmapSource bitmap) IconCache.Save(key, bitmap);
-        Cache[key] = icon;
+        Cache.Set(key, icon);
         return icon;
     }
 
@@ -65,9 +79,9 @@ internal static class Icons
     {
         // 键是 "v1|目标\u001f样式…"（自定义图标那条前面还有 "file:"），所以按 "|目标\u001f" 找
         var marker = "|" + target + "\u001f";
-        foreach (var key in Cache.Keys.Where(k => k.Contains(marker, StringComparison.OrdinalIgnoreCase)).ToList())
+        foreach (var key in Cache.SnapshotKeys().Where(k => k.Contains(marker, StringComparison.OrdinalIgnoreCase)).ToList())
         {
-            Cache.TryRemove(key, out _);
+            Cache.Remove(key);
             IconCache.Delete(key);
         }
     }
@@ -88,10 +102,10 @@ internal static class Icons
 
         bool dark = Theme.IsDark;
         string key = "file:" + Key(full, style, size, dark);
-        if (Cache.TryGetValue(key, out var hit)) return hit;
+        if (Cache.TryGet(key, out var hit)) return hit;
         if (IconCache.Load(key) is { } fromDisk)
         {
-            Cache[key] = fromDisk;
+            Cache.Set(key, fromDisk);
             return fromDisk;
         }
 
@@ -107,10 +121,10 @@ internal static class Icons
         }
         catch (Exception ex) { Log.Info($"Icon: failed to load {full}: {ex.Message}"); }
 
-        if (raw is null) { Cache[key] = null; return null; }
+        if (raw is null) { Cache.Set(key, null); return null; }
         var icon = IconArt.Squircle(raw, size, full, style, dark);
         if (icon is BitmapSource bitmap) IconCache.Save(key, bitmap);
-        Cache[key] = icon;
+        Cache.Set(key, icon);
         Log.Info($"Icon: custom {Path.GetFileName(full)} -> {icon?.Width ?? 0}x{icon?.Height ?? 0}");
         return icon;
     }
@@ -133,8 +147,8 @@ internal static class Icons
         bmp.BeginInit();
         bmp.UriSource = new Uri(path, UriKind.Absolute);
         bmp.CacheOption = BitmapCacheOption.OnLoad;
-        // 解码到图标处理用的尺寸就够，原图多大都不影响内存
-        bmp.DecodePixelWidth = Math.Max(size, 256);
+        // 按目标尺寸解码：Squircle 输出就是 size×size，以前 Math.Max(size, 256) 会把 128px 请求也按 256px 解码（像素 4 倍）
+        bmp.DecodePixelWidth = Math.Max(size, 32);
         bmp.EndInit();
         bmp.Freeze();
         return bmp;

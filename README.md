@@ -148,7 +148,12 @@ dotnet test WindowsDock.slnx
 
 # 发布自包含 win-x64 产物
 dotnet publish WindowsDock.csproj -c Release -r win-x64 --self-contained true
+
+# 本地试打自包含安装包（不签名、不写 latest.json 到正式目录；正式打包不加 -AllowDirty -NoManifest -NoSign）
+.\installer\build-setup.ps1 -AllowDirty -NoManifest -NoSign -OutDir (Join-Path $env:TEMP 'windowsdock-setup-test')
 ```
+
+> 安装器工程在仓库内 `installer/`（`WindowsDock.iss` + `build-setup.ps1`），CI 配置在 `.github/workflows/ci.yml`（Release 构建、单元测试、自包含发布校验）。正式打包默认要求干净工作区并在本机 `Cert:\CurrentUser\My` 有代码签名证书。
 
 ### 常用命令行参数
 

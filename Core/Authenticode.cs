@@ -60,7 +60,29 @@ internal static class Authenticode
         }
     }
 
-    /// <summary>安装包必须带着与当前运行程序相同的发布证书签名，且签名摘要有效。</summary>
+    /// <summary>
+    /// 除当前运行程序证书外，额外信任的发布证书指纹（SHA-1）。
+    /// 轮换代码签名证书前先把新证书指纹加进这里并发版，老版本才能平滑升级到用新证书签的安装包。
+    /// </summary>
+    static readonly string[] AdditionalTrustedThumbprints = Array.Empty<string>();
+
+    /// <summary>
+    /// 安装包签名指纹是否受信任：与当前运行程序一致，或命中预设的轮换证书白名单。
+    /// 白名单只是指纹匹配，后面仍要走 WinVerifyTrust 验签名摘要，伪造指纹但没有对应私钥签名过不了。
+    /// </summary>
+    internal static bool IsTrustedThumbprint(string? packageThumbprint, string? runningThumbprint, IEnumerable<string>? additionalTrusted)
+    {
+        if (string.IsNullOrWhiteSpace(packageThumbprint)) return false;
+        if (!string.IsNullOrWhiteSpace(runningThumbprint)
+            && string.Equals(packageThumbprint, runningThumbprint, StringComparison.OrdinalIgnoreCase)) return true;
+        if (additionalTrusted is null) return false;
+        foreach (string candidate in additionalTrusted)
+            if (!string.IsNullOrWhiteSpace(candidate)
+                && string.Equals(packageThumbprint, candidate.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>安装包必须带着受信任的发布证书签名（当前证书或轮换白名单），且签名摘要有效。</summary>
     public static bool VerifyUpdatePackage(string path, out string error)
     {
         error = "";
@@ -71,9 +93,9 @@ internal static class Authenticode
             return false;
         }
         string? current = SignerThumbprint(Environment.ProcessPath);
-        if (current is null || !string.Equals(current, actual, StringComparison.OrdinalIgnoreCase))
+        if (!IsTrustedThumbprint(actual, current, AdditionalTrustedThumbprints))
         {
-            error = "the update package signer does not match the running executable";
+            error = "the update package signer is not a trusted release certificate";
             return false;
         }
 

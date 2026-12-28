@@ -255,6 +255,15 @@ internal static partial class NativeMethods
     public static extern bool BitBlt(IntPtr dst, int x, int y, int width, int height, IntPtr src, int srcX, int srcY, uint rop);
 
     [DllImport("gdi32.dll")]
+    public static extern bool StretchBlt(IntPtr dst, int x, int y, int width, int height, IntPtr src, int srcX, int srcY, int srcWidth, int srcHeight, uint rop);
+
+    [DllImport("gdi32.dll")]
+    public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr brushOrigin);
+
+    [DllImport("gdi32.dll")]
     public static extern bool GdiFlush();
 
     /// <summary>把本进程窗口从截屏 / 录屏里剔掉（WDA_EXCLUDEFROMCAPTURE），只能在窗口自己的进程里设。</summary>
