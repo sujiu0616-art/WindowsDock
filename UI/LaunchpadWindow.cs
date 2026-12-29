@@ -93,7 +93,8 @@ internal sealed class LaunchpadWindow : Window
     static LaunchpadWindow? _reuse;    // 隐藏待复用的面板（最多保留 60 秒，期间不持有鼠标钩子；60s 无操作即销毁释放磁贴树）
     static bool _openNotified;         // 保证 OpenChanged(true/false) 成对且只发一次
     static readonly bool Standalone = Environment.GetCommandLineArgs().FirstOrDefault() == "--launchpad";
-    static readonly TimeSpan ReuseIdleTimeout = TimeSpan.FromSeconds(60);
+    // 略短于 Dock 的 45s 延迟内存清理：先销毁隐藏的磁贴树，45s 那次紧凑 GC 才能把视觉效果连同托管对象一起收走。
+    static readonly TimeSpan ReuseIdleTimeout = TimeSpan.FromSeconds(40);
     /// <summary>最近一次"点外面关掉"的时刻（TickCount64）：Dock 启动台按钮在鼠标松开时据此防止立刻又打开。</summary>
     static long _outsideDismissAt;
 
@@ -398,7 +399,7 @@ internal sealed class LaunchpadWindow : Window
             if (IsVisible) CloseNow();
         };
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place);
-        _ = RefreshUiPrefsAsync();
+        _prefsTask = RefreshUiPrefsAsync();
     }
 
     // 启动台设置与常用排序的进程内缓存：后台读一次全局配置（带互斥锁读盘）和运行中窗口身份解析，下次打开直接用。
@@ -407,6 +408,8 @@ internal sealed class LaunchpadWindow : Window
     static List<AppCategory> _prefsOrder = AppCategories.Order(null);
     static string[] _prefsUsageKeys = [];
     int _prefsVersion;
+    /// <summary>当前这次打开对应的偏好加载任务：Start 在首次布局前 await 它，避免首帧用旧偏好画出后又整棵重建。</summary>
+    Task _prefsTask = Task.CompletedTask;
 
     void ApplyPrefsToFields(bool suggestions, List<AppCategory> order, IEnumerable<string> usageKeys)
     {
@@ -570,6 +573,7 @@ internal sealed class LaunchpadWindow : Window
         // WPF 初始化前显式声明 PerMonitorV2：独立进程里 manifest 的 DPI 声明有时没生效，
         // Displays 会读到 96 DPI 的虚拟化工作区，面板比主进程小一半（交接书 §4.4）。已声明过时这次调用返回 false，无害。
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        WindowsDock.Program.UseSoftwareRendering();
         return new LaunchpadApp().Run();
     }
 
@@ -765,7 +769,7 @@ internal sealed class LaunchpadWindow : Window
         _dialogOpen = false;
         _search.Text = "";
         ApplyCachedPrefs();
-        _ = RefreshUiPrefsAsync();
+        _prefsTask = RefreshUiPrefsAsync();
         Start();
     }
 
@@ -806,7 +810,7 @@ internal sealed class LaunchpadWindow : Window
                 _reuseTimer.Stop();
                 if (!IsVisible && !_forceClose)
                 {
-                    Log.Info("Launchpad: closing cached window after 3 min idle");
+                    Log.Info("Launchpad: closing cached window after idle");
                     CloseForReal();
                 }
             };
@@ -850,6 +854,7 @@ internal sealed class LaunchpadWindow : Window
             catch (Exception ex) { Log.Error(ex, "Restoring cached launchpad icons"); }
         }
 
+        // 首帧布局前先等图标/偏好/分类都就位：首帧按最终列表一次画好，后面不再整棵 Rebuild 闪一下。
         // 先复用上次已带图标的条目：首帧同步把图标填好，零空图；后台再刷新图标与扫描列表。
         var warm = LaunchpadModel.LoadWarm();
         if (warm is { Count: > 0 } && !token.IsCancellationRequested)
@@ -857,7 +862,7 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {warm.Count} warm apps");
             _all = warm;
             _scanning = false;
-            await RestoreCachedIcons(warm);
+            await Task.WhenAll(RestoreCachedIcons(warm), _prefsTask);
             if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(warm)) ApplyFilter();
             ShowLaunchpad();
@@ -873,7 +878,7 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {cached.Count} cached apps");
             _all = cached;
             _scanning = false;
-            await RestoreCachedIcons(cached);
+            await Task.WhenAll(RestoreCachedIcons(cached), _prefsTask);
             if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(cached)) ApplyFilter();
             ShowLaunchpad();
@@ -884,11 +889,17 @@ internal sealed class LaunchpadWindow : Window
 
         // 没有缓存：先把窗口弹出来（显示"正在载入"），扫描在后台完成后再填列表，
         // 别让首次打开按 F4 后几秒钟屏幕上毫无反应。
+        await _prefsTask;
         ShowLaunchpad();
 
         try
         {
-            _all = await Task.Run(() => LaunchpadModel.Scan(token), token);
+            _all = await Task.Run(() =>
+            {
+                var scanned = LaunchpadModel.Scan(token);
+                LaunchpadModel.Classify(scanned);
+                return scanned;
+            }, token);
         }
         catch (OperationCanceledException)
         {
@@ -990,9 +1001,8 @@ internal sealed class LaunchpadWindow : Window
             if (changed)
             {
                 Log.Info($"Launchpad: refreshed from scan ({_all.Count} -> {scanned.Count})");
-                await Task.Run(() => LaunchpadModel.FillCachedIcons(scanned, token));
-                if (token.IsCancellationRequested || _closing) return;
-                // 把已有图标和分类按 Shortcut 带过去：列表变了也不用先空一帧再补图。
+                // 先把已有图标/目标/分类按 Shortcut 带过去：列表变了也不用先空一帧再补图，
+                // 也不用为老应用重新跑磁盘图标解码和分类（只补新出现的应用）。
                 var previous = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var old in _all) previous[old.Shortcut] = old;
                 foreach (var entry in scanned)
@@ -1001,14 +1011,19 @@ internal sealed class LaunchpadWindow : Window
                     {
                         entry.Icon ??= old.Icon;
                         entry.Target ??= old.Target;
-                        entry.Category = old.Category;
+                        if (old.HasCategory) { entry.Category = old.Category; entry.HasCategory = true; }
                     }
                 }
+                await Task.Run(() => LaunchpadModel.FillCachedIcons(scanned, token));
+                if (token.IsCancellationRequested || _closing) return;
                 _all = scanned;
                 ApplyFilter(preserveScroll: true);
                 LoadIcons(token);
             }
-            _ = Task.Run(() => LaunchpadModel.SaveCache(scanned), CancellationToken.None);
+            // 扫描结果没变时不要把没有分类/图标的 scanned 覆盖回缓存（会把已缓存的分类冲掉）；
+            // 写回当前列表（warm/cached 已带图标与分类），分类结果才能跨进程复用。
+            var toSave = changed ? scanned : _all;
+            _ = Task.Run(() => LaunchpadModel.SaveCache(toSave), CancellationToken.None);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1032,17 +1047,13 @@ internal sealed class LaunchpadWindow : Window
     async void LoadIcons(CancellationToken token)
     {
         var entries = _all;
-        var dispatcher = Dispatcher;
-        // 分类在后台线程算好（要读系统注册表、解析每条的目标），算完回 UI 线程按分类重新分段一次。
-        void Classified() => dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (!token.IsCancellationRequested && !_closing) ApplyFilter(preserveScroll: true);
-        }));
         try
         {
             // 回调把值类型的 token 一起带进去：窗口关掉后 _cancel 会被 Dispose，
             // 后台线程再去读它就有 ObjectDisposedException 的风险（Token 属性会抛）。
-            await Task.Run(() => LaunchpadModel.LoadIcons(entries, entry => IconReady(entry, token), token, Classified), token);
+            // 分类已在显示前同步/并行完成（FillCachedIcons / Classify），这里不再回调重建列表，
+            // 否则缺一张图就会在窗口显示之后整棵 Rebuild，用户看到图标闪一下。
+            await Task.Run(() => LaunchpadModel.LoadIcons(entries, entry => IconReady(entry, token), token), token);
         }
         catch (OperationCanceledException)
         {
@@ -1513,6 +1524,8 @@ internal sealed class LaunchpadWindow : Window
         AppOverrides.SetCategory(entry.Shortcut, category.HasValue ? AppCategories.Key(category.Value) : null);
         try { AppCategories.Assign([entry], DockConfig.LoadOrCreate()); }
         catch (Exception ex) { Log.Error(ex, "Classifying an app after a manual change"); }
+        var snapshot = _all;
+        _ = Task.Run(() => LaunchpadModel.SaveCache(snapshot));   // 手动分类也要写回缓存，否则下次冷启动先读到旧分类
         ApplyFilter(preserveScroll: true);   // 换了类就换段，但不要把用户滚到的位置打回顶部
     }
 

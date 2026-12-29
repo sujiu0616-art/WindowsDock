@@ -71,6 +71,9 @@ internal sealed class LaunchpadEntry
     /// </summary>
     public AppCategory Category { get; set; } = AppCategory.Other;
 
+    /// <summary>分类是否已按当前规则版本算过/从缓存恢复过（没算过才需要花时间分类）。</summary>
+    public bool HasCategory { get; set; }
+
     /// <summary>
     /// 搜索是否命中。三条路子，任一命中即可：名称包含、名称子序列、首字母（前缀优先，也允许出现在中间，
     /// 这样 "yyy" 也能找到「网易云音乐」）。
@@ -224,7 +227,7 @@ internal static class LaunchpadModel
     // 上次扫出来的 (Name, Shortcut) 存成 JSON；启动台先用它秒显，后台再核对一遍。
     static string CachePath => System.IO.Path.Combine(AppPaths.Home, "launchpad-cache.json");
 
-    sealed record CachedEntry(string Name, string Shortcut, string? Target = null);
+    sealed record CachedEntry(string Name, string Shortcut, string? Target = null, string? Category = null, int CategoryVersion = 0);
 
     /// <summary>读缓存（可能为 null）。几十毫秒级，可以直接在 UI 线程调用。</summary>
     public static List<LaunchpadEntry>? LoadCached()
@@ -245,7 +248,14 @@ internal static class LaunchpadModel
                 if (!StillInstalled(row.Shortcut)) continue;   // 卸载掉的程序不留
                 var clean = Clean(row.Name);
                 if (clean.Length == 0) continue;
-                list.Add(new LaunchpadEntry(clean, row.Shortcut, row.Target));
+                var entry = new LaunchpadEntry(clean, row.Shortcut, row.Target);
+                if (row.CategoryVersion == AppCategories.RulesVersion && !string.IsNullOrEmpty(row.Category)
+                    && Enum.TryParse<AppCategory>(row.Category, out var cachedCategory))
+                {
+                    entry.Category = cachedCategory;
+                    entry.HasCategory = true;
+                }
+                list.Add(entry);
             }
             return list.Count > 0 ? LaunchpadPins.Merge(list, fast: true) : null;
         }
@@ -332,7 +342,10 @@ internal static class LaunchpadModel
     {
         try
         {
-            var rows = entries.Where(e => !e.IsCustom).Select(e => new CachedEntry(e.Name, e.Shortcut, e.Target)).ToList();
+            var rows = entries.Where(e => !e.IsCustom).Select(e => new CachedEntry(
+                e.Name, e.Shortcut, e.Target,
+                e.HasCategory ? e.Category.ToString() : null,
+                e.HasCategory ? AppCategories.RulesVersion : 0)).ToList();
             var json = System.Text.Json.JsonSerializer.Serialize(rows);
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(CachePath)!);
             System.IO.File.WriteAllText(CachePath, json);
@@ -690,8 +703,19 @@ internal static class LaunchpadModel
     {
         long started = Environment.TickCount64;
         ResolveTargets(entries, token);
+        long afterResolve = Environment.TickCount64 - started;
         if (token.IsCancellationRequested) return;
         var config = DockConfig.LoadOrCreate();
+        long afterConfig = Environment.TickCount64 - started;
+        // 分类结果已持久化在 launchpad-cache.json 里：正常打开不用再跑 FileVersionInfo/注册表分类（实测省 1–2 秒），
+        // 只给还没分类的条目（手动加入/网页应用/旧版缓存/规则版本变了/新扫码进来的）补算。
+        var uncategorized = entries.Where(e => !e.HasCategory).ToList();
+        if (uncategorized.Count > 0)
+        {
+            try { AppCategories.Assign(uncategorized, config); }
+            catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
+        }
+        long afterClassify = Environment.TickCount64 - started;
         int restored = 0;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 6 };
         try
@@ -714,7 +738,15 @@ internal static class LaunchpadModel
         {
             Log.Error(ex, "Restoring cached launchpad icons");
         }
-        Log.Info($"Launchpad: {restored}/{entries.Count} icons restored from disk in {Environment.TickCount64 - started}ms");
+        Log.Info($"Launchpad: {restored}/{entries.Count} icons restored from disk in {Environment.TickCount64 - started}ms " +
+                 $"(resolve {afterResolve}ms, config {afterConfig - afterResolve}ms, classify {afterClassify - afterConfig}ms, decode {Environment.TickCount64 - started - afterClassify}ms)");
+    }
+
+    /// <summary>按解析好的目标/名称给条目分类（读一次配置；调用方在后台线程调用）。</summary>
+    public static void Classify(IReadOnlyList<LaunchpadEntry> entries, DockConfig? config = null)
+    {
+        try { AppCategories.Assign(entries, config ?? DockConfig.LoadOrCreate()); }
+        catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
     }
 
     public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token,
@@ -726,15 +758,19 @@ internal static class LaunchpadModel
         // 分类要按解析出来的目标判（exe 名、AUMID），所以放在目标解析之后；读一次系统注册表，很快。
         // 即使图标已经全部到位（首帧同步读盘填好）也必须分类，否则所有条目会掉进"其他"段。
         var config = DockConfig.LoadOrCreate();
-        try { AppCategories.Assign(entries, config); }
-        catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
+        bool classifiedNow = false;
+        var uncategorized = entries.Where(e => !e.HasCategory).ToList();
+        if (uncategorized.Count > 0)
+        {
+            try { AppCategories.Assign(uncategorized, config); classifiedNow = true; }
+            catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
+        }
         if (token.IsCancellationRequested) return;
+        if (classifiedNow) classified?.Invoke();
 
         // 已经有图标的 warm 条目不再重解、也不逐张回调 Dispatcher（首帧 UI 已经用了 entry.Icon）；
         // 改图标设置走 ReloadIcon 显式刷新。只给缺图标的条目解图。
         if (entries.All(e => e.Icon is not null)) return;
-
-        classified?.Invoke();
         var options = new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = token };
         try
         {

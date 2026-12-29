@@ -26,6 +26,51 @@ internal static class BackdropSample
     static readonly object GrabLock = new();
 
     /// <summary>
+    /// 按尺寸缓存的兼容 DC + DIB：背后有动画时每 16ms 截一次，每次新建/销毁一张数 MB 的 DIB 会让原生堆反复分配。
+    /// 缓存一直在 GrabLock 内访问；DIB 选中后不再选出，BitBlt 直接画进它。
+    /// </summary>
+    static IntPtr _cacheMemory, _cacheBitmap, _cacheBits;
+    static int _cacheW, _cacheH;
+
+    static bool EnsureSurface(IntPtr screen, int w, int hgt)
+    {
+        if (_cacheMemory != IntPtr.Zero && _cacheW == w && _cacheH == hgt) return true;
+        IntPtr memory = CreateCompatibleDC(screen);
+        IntPtr bitmap = IntPtr.Zero, bits = IntPtr.Zero;
+        if (memory != IntPtr.Zero)
+        {
+            var bmi = new BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -hgt;   // 自上而下
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bitmap = CreateDIBSection(memory, ref bmi, 0, out bits, IntPtr.Zero, 0);
+        }
+        if (memory == IntPtr.Zero || bitmap == IntPtr.Zero || bits == IntPtr.Zero)
+        {
+            if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
+            if (memory != IntPtr.Zero) DeleteDC(memory);
+            return false;
+        }
+        ReleaseSurface();
+        _cacheMemory = memory;
+        _cacheBitmap = bitmap;
+        _cacheBits = bits;
+        _cacheW = w;
+        _cacheH = hgt;
+        return true;
+    }
+
+    static void ReleaseSurface()
+    {
+        if (_cacheBitmap != IntPtr.Zero) DeleteObject(_cacheBitmap);
+        if (_cacheMemory != IntPtr.Zero) DeleteDC(_cacheMemory);
+        _cacheMemory = _cacheBitmap = _cacheBits = IntPtr.Zero;
+        _cacheW = _cacheH = 0;
+    }
+
+    /// <summary>
     /// 把一块屏幕截进 <paramref name="buffer"/>（BGRA，自上而下，要装得下 w*h*4 字节）。
     /// <paramref name="excludeOwn"/> 为 true：这一帧把本进程的窗口从截屏里剔掉，读到玻璃底下的原始内容；
     /// false：普通截屏，什么都不碰，随时可以在后台线程上做。
@@ -38,7 +83,7 @@ internal static class BackdropSample
     static bool Grab(RECT r, bool excludeOwn, byte[] pixels)
     {
         var excluded = new List<IntPtr>();
-        IntPtr screen = IntPtr.Zero, memory = IntPtr.Zero, bitmap = IntPtr.Zero, old = IntPtr.Zero, bits = IntPtr.Zero;
+        IntPtr screen = IntPtr.Zero;
         bool restored = false;
         try
         {
@@ -47,16 +92,7 @@ internal static class BackdropSample
             if (pixels.Length < (long)w * hgt * 4) return false;
             screen = GetDC(IntPtr.Zero);
             if (screen == IntPtr.Zero) return false;
-            memory = CreateCompatibleDC(screen);
-            var bmi = new BITMAPINFO();
-            bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -hgt;   // 自上而下
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bitmap = CreateDIBSection(memory, ref bmi, 0, out bits, IntPtr.Zero, 0);
-            if (memory == IntPtr.Zero || bitmap == IntPtr.Zero || bits == IntPtr.Zero) return false;
-            old = SelectObject(memory, bitmap);
+            if (!EnsureSurface(screen, w, hgt)) return false;
 
             if (excludeOwn)
             {
@@ -73,19 +109,16 @@ internal static class BackdropSample
                     return true;
                 }, IntPtr.Zero);
             }
-            if (!BitBlt(memory, 0, 0, w, hgt, screen, r.Left, r.Top, SRCCOPY)) return false;
+            if (!BitBlt(_cacheMemory, 0, 0, w, hgt, screen, r.Left, r.Top, SRCCOPY)) return false;
             GdiFlush();
             RestoreExcluded(excluded);
             restored = true;
-            Marshal.Copy(bits, pixels, 0, w * hgt * 4);
+            Marshal.Copy(_cacheBits, pixels, 0, w * hgt * 4);
             return true;
         }
         finally
         {
             if (!restored) RestoreExcluded(excluded);
-            if (old != IntPtr.Zero && memory != IntPtr.Zero) SelectObject(memory, old);
-            if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
-            if (memory != IntPtr.Zero) DeleteDC(memory);
             if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
         }
     }

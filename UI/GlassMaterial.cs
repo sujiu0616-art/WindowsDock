@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
@@ -75,7 +74,7 @@ internal sealed class GlassMaterial
     RECT _region;
     int _bytes;
 
-    // 当前副本：截取区域上的原始像素、轻模糊、边缘用的更清晰的一份、以及重画轮廓时的临时画布。都是 ArrayPool 租的。
+    // 当前副本：截取区域上的原始像素、轻模糊、边缘用的更清晰的一份、以及重画轮廓时的临时画布。都是 BufferCache 租的有上限缓冲。
     byte[]? _raw, _soft, _rim, _pixels;
 
     // 位图复用：板的尺寸没变就接着写同一张 WriteableBitmap（滑动/退场时板只挪位置），尺寸变了才重建。
@@ -107,6 +106,7 @@ internal sealed class GlassMaterial
     public void Activate()
     {
         if (_active) return;
+        lock (All) if (!All.Contains(this)) All.Add(this);
         _active = true;
         _moving = false;
         _needCapture = true;
@@ -130,6 +130,9 @@ internal sealed class GlassMaterial
         _calm = _failures = 0;
         Opacity = 0;
         DropCopy();
+        _probe.Dispose();
+        // 停用后从静态表摘除：否则音乐岛重建等情况下旧实例连同计时器、回调、探测缓冲被永久钉住。
+        lock (All) All.Remove(this);
         _changed();
     }
 
@@ -195,11 +198,10 @@ internal sealed class GlassMaterial
             bool ok = false;
             try
             {
-                var pool = ArrayPool<byte>.Shared;
-                raw = pool.Rent(bytes);
-                soft = pool.Rent(bytes);
-                rim = pool.Rent(bytes);
-                scratch = pool.Rent(bytes);
+                raw = BufferCache.Rent(bytes);
+                soft = BufferCache.Rent(bytes);
+                rim = BufferCache.Rent(bytes);
+                scratch = BufferCache.Rent(bytes);
                 if (BackdropSample.CapturePixels(region, true, raw))
                 {
                     var source = raw.AsSpan(0, bytes);
@@ -212,7 +214,7 @@ internal sealed class GlassMaterial
             finally
             {
                 if (!ok) { Return(raw); Return(soft); Return(rim); raw = soft = rim = null; }
-                if (scratch is not null) ArrayPool<byte>.Shared.Return(scratch);
+                if (scratch is not null) BufferCache.Return(scratch);
                 _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, raw, soft, rim));
             }
         });
@@ -318,7 +320,7 @@ internal sealed class GlassMaterial
         if (_region.Width <= 0 || !Covered(_plate, _region, monitor)) return false;
         int pw = _plate.Width, ph = _plate.Height;
         int bytes = checked(pw * ph * 4);
-        if (_pixels is null || _pixels.Length < bytes) { Return(_pixels); _pixels = ArrayPool<byte>.Shared.Rent(bytes); }
+        if (_pixels is null || _pixels.Length < bytes) { Return(_pixels); _pixels = BufferCache.Rent(bytes); }
         LiquidGlass.Render(_soft.AsSpan(0, _bytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
             _plate.Left - _region.Left, _plate.Top - _region.Top, pw, ph, _radius, _pixels.AsSpan(0, bytes));
         if (_bitmap is null || _bitmap.PixelWidth != pw || _bitmap.PixelHeight != ph)
@@ -364,10 +366,7 @@ internal sealed class GlassMaterial
         BitmapRect = default;
     }
 
-    static void Return(byte[]? array)
-    {
-        if (array is not null) ArrayPool<byte>.Shared.Return(array);
-    }
+    static void Return(byte[]? array) => BufferCache.Return(array);
 
     static RECT Intersect(RECT a, RECT b) =>
         new(Math.Max(a.Left, b.Left), Math.Max(a.Top, b.Top), Math.Min(a.Right, b.Right), Math.Min(a.Bottom, b.Bottom));
@@ -402,22 +401,35 @@ internal sealed class GlassMaterial
         return masks is null ? [] : [.. masks];
     }
 
-    /// <summary>两张探测截屏轮流当基线；只在后台线程上用（同一时刻只有一枪）。</summary>
+    /// <summary>两张探测截屏轮流当基线；只在后台线程上用（同一时刻只有一枪）。
+    /// 稳态复用这两张数 MB 的 LOH 缓冲，停用后由 <see cref="Dispose"/> 立刻放掉，不等 GC。</summary>
     sealed class ProbeState
     {
         byte[]? _last, _now;
         RECT _region;
 
-        public void Reset() { _last = null; _region = default; }
+        public void Reset() { BufferCache.Return(_last); BufferCache.Return(_now); _last = _now = null; _region = default; }
+        public void Dispose() => Reset();
 
         /// <summary>截一张和上一张比，返回（变化量, 是否截成功）；<paramref name="resync"/> 为 true（或区域换了）只记基线、返回 0。</summary>
         public (double Score, bool Ok) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
         {
             int bytes = region.Width * region.Height * 4;
-            if (bytes <= 0) { _last = null; return (0, false); }
+            if (bytes <= 0) { Reset(); return (0, false); }
             bool fresh = resync || _last is null || !_region.Equals(region) || _last.Length < bytes;
             _region = region;
-            if (_now is null || _now.Length < bytes) { _now = new byte[bytes]; fresh = true; }
+            if (_now is null || _now.Length < bytes)
+            {
+                BufferCache.Return(_now);
+                _now = BufferCache.Rent(bytes);
+                fresh = true;
+            }
+            if (_last is null || _last.Length < bytes)
+            {
+                BufferCache.Return(_last);
+                _last = BufferCache.Rent(bytes);
+                fresh = true;
+            }
             if (!BackdropSample.CapturePixels(region, false, _now)) return (0, false);
             double score = 0;
             if (!fresh)

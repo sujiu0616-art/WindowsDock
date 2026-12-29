@@ -81,6 +81,9 @@ internal static class IconPrewarm
             Theme.SetMode(config.Settings.Theme);
 
             var entries = LaunchpadModel.Scan();
+            // 分类放在子进程里算（要读 FileVersionInfo / 注册表，主进程算会拖慢首次打开）；
+            // 结果随条目一起写进 launchpad-cache.json，主进程 LoadCached 直接恢复。
+            LaunchpadModel.Classify(entries, config);
             // 顺手落一份应用列表缓存：首次按 F4 直接走 LoadCached 秒显，不必等后台 Scan。
             LaunchpadModel.SaveCache(entries);
             int cachedBefore = CountPngs();

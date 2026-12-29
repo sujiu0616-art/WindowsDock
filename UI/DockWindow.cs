@@ -683,6 +683,7 @@ internal sealed class DockWindow : Window
             if (_animating || _menuOpen || _launchpadOpen || _dragging) return;
             int released = LaunchpadModel.ReleaseWarmIcons();
             int kept = Icons.TrimMemory(48);
+            BufferCache.Trim();
             Log.Info($"Memory: idle cleanup released {released} warm icons, icon cache kept {kept}; before: {Diagnostics.Resources()}");
             CompactInBackground();
         };

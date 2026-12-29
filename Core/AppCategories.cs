@@ -529,6 +529,9 @@ internal static class AppCategories
 
     // ── 给条目定类 ───────────────────────────────────────────────────────
 
+    /// <summary>规则表有变化（新增/调整关键字、优先级）时 +1，让 launchpad-cache.json 里旧分类失效重算。</summary>
+    public const int RulesVersion = 1;
+
     /// <summary>给一批条目定类并写回 <see cref="LaunchpadEntry.Category"/>（后台线程调用）。</summary>
     public static void Assign(IReadOnlyList<LaunchpadEntry> entries, DockConfig? config = null) =>
         Assign(entries, config ?? DockConfig.LoadOrCreate(), ReadSystem());
@@ -540,6 +543,7 @@ internal static class AppCategories
         {
             var manual = config.AppOverrideFor(entry.Shortcut)?.Category;
             entry.Category = TryParse(manual, out var chosen) ? chosen : Classify(entry, system, games);
+            entry.HasCategory = true;
         }
     }
 

@@ -27,12 +27,21 @@ internal static class Program
         return RunDock();
     }
 
+    /// <summary>
+    /// 关掉 WPF 的 D3D9 硬件渲染，改走软件光栅。
+    /// 实测硬件渲染会为分层窗口/位图挂上大量 WRITECOMBINE 原生表面（主进程约 94 MB，独立启动台约 78 MB），
+    /// 关掉后私有内存立降 50–90 MB，界面绘制结果不变。必须在任何窗口/视觉对象创建之前调用。
+    /// </summary>
+    internal static void UseSoftwareRendering() =>
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+
     // Kept out of Main so command-line paths never load WPF.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int RunDock()
     {
         using var mutex = new Mutex(true, @"Local\WindowsDock.SingleInstance", out bool first);
         if (!first) return 0;
+        UseSoftwareRendering();
         return new App().Run();
     }
 }
