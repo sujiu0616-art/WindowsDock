@@ -498,7 +498,11 @@ internal sealed class DockWindow : Window
         {
             _hideTimer.Stop();
             if (IslandHoldsDockNow()) { HoldDockForIsland(); return; }
-            if (!_hovered && !_menuOpen && (_config.Settings.AutoHide || (DesktopOnly && MaximizedOnDockDisplay()))) SetHideRequested(true, "hideTimer");
+            // 设置页在前台时 Dock 保持显现（用户："我们自己的设置页面在前台的时候 dock 要保持显现"），
+            // 拖外观滑块要能实时看到 Dock 变化。
+            if (!_hovered && !_menuOpen && !IsSettingsForeground()
+                && (_config.Settings.AutoHide || (DesktopOnly && MaximizedOnDockDisplay())))
+                SetHideRequested(true, "hideTimer");
         };
 
         _hideRequested = config.Settings.AutoHide;
@@ -515,6 +519,7 @@ internal sealed class DockWindow : Window
         // 与原生任务栏共存：它占住 Dock 所在的那条边时先让开，收回去再放回来。
         // 不变量：_fullscreen 为真 → Dock 和玻璃板都必须藏着；为假 → 都必须显示。
         // 任何一条路径（ABN 通知、让位、兜底显示…）想偷偷改状态，这里 120ms 内拉回一致。
+        _fullscreenCheck.Tick += (_, _) => ReconcileSettingsForeground();
         _fullscreenCheck.Tick += (_, _) => EnforceFullscreenInvariant();
         _fullscreenCheck.Tick += (_, _) => RefreshTaskbarYield();
         _fullscreenCheck.Tick += (_, _) => { if (DesktopOnly && MaximizedOnDockDisplay() != _wasDesktopMaximized) EnsureAnimating(); };
@@ -787,6 +792,7 @@ internal sealed class DockWindow : Window
         KeyLauncher.OnWinDown = OnWinKeyDown;
         KeyLauncher.OnShowDesktop = OnWinShowDesktop;
         KeyLauncher.OnLaunchpadTap = OnLaunchpadKey;
+        KeyLauncher.OnFilesTap = OnLaunchpadFilesKey;
         KeyLauncher.Install(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
         _tracker = new WindowTracker(_hwnd);
         _tracker.MinimizeTarget = MinimizeTargetFor;
@@ -2009,7 +2015,10 @@ internal sealed class DockWindow : Window
         // 该不该收：通知/启动的呼吸优先于普通窗口（"有应用窗口就收"不能盖过通知）；
         // 其余情况按自动隐藏请求（指针离开 Dock 后 HideDelayMs 停留保护才会置位，边缘抖动有缓冲）。
         bool forceDesktopOnlyHide = desktopOnly && desktopMaximized && !EdgeRevealAllowed;
-        bool wantHide = !bouncing && !_menuOpen && !_dragging && (_hideRequested || forceDesktopOnlyHide);
+        // 设置页在前台：Dock 保持显现（不收起），让用户调外观/玻璃滑块时能直接看到 Dock 变化。
+        bool settingsFront = IsSettingsForeground();
+        if (settingsFront && _hideRequested) SetHideRequested(false, "settings-foreground");
+        bool wantHide = !bouncing && !_menuOpen && !_dragging && !settingsFront && (_hideRequested || forceDesktopOnlyHide);
         double hideTarget = 0;
         if (wantHide && !_lockOpen)
         {
@@ -3207,7 +3216,42 @@ internal sealed class DockWindow : Window
 
 
     SettingsWindow? _settingsWindow;
+    bool _settingsForeground;
     readonly object _settingsSaveLock = new();
+
+    /// <summary>设置窗口（或它拥有的下拉/子弹窗）此刻是不是前台窗口。</summary>
+    bool IsSettingsForeground()
+    {
+        if (_settingsWindow is not { IsVisible: true } sw) return false;
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        IntPtr hwnd = new WindowInteropHelper(sw).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        for (IntPtr w = fg; w != IntPtr.Zero; w = WindowsDock.Interop.NativeMethods.GetWindow(w, 4 /* GW_OWNER */))
+            if (w == hwnd) return true;
+        return false;
+    }
+
+    /// <summary>120ms 轮询：设置页进前台时立刻把 Dock 叫出来，离开前台后恢复常规自动隐藏规则。</summary>
+    void ReconcileSettingsForeground()
+    {
+        bool front = IsSettingsForeground();
+        if (front == _settingsForeground) return;
+        _settingsForeground = front;
+        if (front)
+        {
+            _revealTimer.Stop();
+            _hideTimer.Stop();
+            if (_hideRequested) SetHideRequested(false, "settings-foreground");
+            EnsureAnimating();
+        }
+        else
+        {
+            if (_config.Settings.AutoHide && !_hovered && !_menuOpen && !HasBlockingBounce() && !IslandHoldsDockNow())
+                SetHideRequested(true, "settings-background");
+            EnsureAnimating();
+        }
+    }
     DockSettings? _settingsSavePending;
     int _settingsSaveWorker;
     long _saveFailureNoticeAt;
@@ -3235,6 +3279,11 @@ internal sealed class DockWindow : Window
         };
         window.Show();
         window.Activate();
+        // 设置页一出来就保持 Dock 显现（不等 120ms 轮询；AutoHide 模式下 Dock 会先收起一下再弹出）。
+        _revealTimer.Stop();
+        _hideTimer.Stop();
+        _settingsForeground = true;
+        if (_hideRequested) SetHideRequested(false, "settings-open");
         _anyWindowAt = 0;
         _tracker?.RefreshNow();
         SyncWindows();
@@ -3777,6 +3826,8 @@ internal sealed class DockWindow : Window
         snapshot.CopyFrom(settings);
         Theme.SetMode(settings.Theme);
         Loc.Init(settings.Language);
+        GlassStyle.Configure(settings.DockGlassTransparency, settings.DockRimStrength, settings.DockRimGradient);
+        TintFader.PeriodMs = settings.GlassTransitionMs;
         _m = BuildMetrics();
 
         if (_chosenDisplay != settings.Display) { _displayName = _chosenDisplay = settings.Display; _currentDisplayCache = null; } // not on other changes: the dock may have followed the pointer
@@ -4067,6 +4118,7 @@ internal sealed class DockWindow : Window
         KeyLauncher.OnWinDown = OnWinKeyDown;
         KeyLauncher.OnShowDesktop = OnWinShowDesktop;
         KeyLauncher.OnLaunchpadTap = OnLaunchpadKey;
+        KeyLauncher.OnFilesTap = OnLaunchpadFilesKey;
         // 锁屏/睡眠回来正是系统摘钩的时候：重建而不是"看着还活着就跳过"
         KeyLauncher.Reinstall(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
         _trashTimer?.Start();
@@ -4549,6 +4601,22 @@ internal sealed class DockWindow : Window
         }
         if (LaunchpadWindow.IsOpen) LaunchpadWindow.CloseIfOpen();
         else LaunchpadWindow.Open();
+    }
+
+    /// <summary>F3：直接打开启动台「文件」页（已开着就切到文件页，已经在文件页再按收起）。</summary>
+    void OnLaunchpadFilesKey()
+    {
+        if (_fullscreen)
+        {
+            Log.Info("Launchpad files key ignored: a fullscreen app is in front");
+            return;
+        }
+        if (LaunchpadWindow.IsOpen)
+        {
+            if (LaunchpadWindow.IsShowingFiles) LaunchpadWindow.CloseIfOpen();
+            else LaunchpadWindow.ShowFilesPage();
+        }
+        else LaunchpadWindow.Open(filesPage: true);
     }
 
     // 收起前的确认时间。早期是 1.5s（挡开机临时全屏），后来为了压误判加到 3s；

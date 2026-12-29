@@ -9,14 +9,12 @@ namespace WindowsDock.UI;
 /// <summary>
 /// 读"玻璃底下那块屏幕"的像素，交给 <see cref="GlassMaterial"/>（液态玻璃副本的原始画面，也是背后动没动的探测）。
 ///
-/// 怎么读到玻璃底下的原始内容：普通截屏（屏幕 DC 的 BitBlt）在 DWM 时代会把我们自己的窗口一起拍进去
-/// （2026-12-18 实测），所以读之前先给**本进程所有看得见且与截取区域相交的顶层窗口**挂
-/// <c>WDA_EXCLUDEFROMCAPTURE</c>：被挂上的窗口只从**截屏**里消失、露出背后的内容，显示器上照样显示。
-/// BitBlt 读屏幕 DC 会立刻按当前 affinity 取到不含它们的内容（2026-12-20 实测，不必再等一帧），
-/// 所以先 DwmFlush 同步到一帧刚过，再做“挂上 → BitBlt → 立刻摘掉”，比先挂上再 DwmFlush 少强制一帧缺窗口。
-/// 代价：全宽 BitBlt 实测仍要 8–13ms，录屏采样仍可能撞进排除窗口（已知录屏闪帧限制，未完全解决）。
-/// 这个归属只能在窗口自己的进程里设（跨进程会被拒）。**探测**背后动没动用不排他的普通截屏；
-/// 排他截屏只在要换副本/背后在动的时候做（2026-12-19 用户定案：动态也走液态玻璃这一层）。
+/// 主路径（2026-12-30 起）：逐窗口 <c>Windows.Graphics.Capture</c>（<see cref="WindowCapturePool"/>）实时抓背后
+/// 每个应用窗口，桌面壁纸用 <c>PrintWindow(Progman/WorkerW)</c> 缓存，合成时从底到顶叠起来；不整屏截屏、
+/// 不挂 <c>WDA_EXCLUDEFROMCAPTURE</c>，所以没有自拍循环、录屏/截图里玻璃中的窗口不会缺块（对照 GodrezJr2/MacDock）。
+/// WGC 不可用（Win10 不支持无边框捕获）或桌面拿不到时才退回旧的 PrintWindow 逐窗口合成（仍保底，
+/// 之前 WDA+BitBlt 在本机读成纯黑的坑见 <c>--probe-capture</c>）。
+/// **探测**背后动没动仍用不排他的普通 BitBlt（含自家窗口，只比板外一圈），只在要换副本/背后在动的时候才走上面的抓取。
 /// </summary>
 internal static class BackdropSample
 {
@@ -82,9 +80,12 @@ internal static class BackdropSample
 
     static bool Grab(RECT r, bool excludeOwn, byte[] pixels)
     {
-        var excluded = new List<IntPtr>();
+        // 2026-12-30：逐窗口 Windows.Graphics.Capture（见 Core/WindowCapture.cs）+ 缓存的桌面壁纸合成；
+        // 不再整屏截屏 / 不挂 WDA，录屏里玻璃不缺块，背后窗口内容实时跟手。WGC 不可用或桌面拿不到时退回
+        // PrintWindow 逐窗口合成（旧方案，仍保底）。
+        if (excludeOwn) return GrabWgc(r, pixels) || GrabComposite(r, pixels);
+        // 探测：普通截屏（含自家窗口，只用于比较背后动没动）
         IntPtr screen = IntPtr.Zero;
-        bool restored = false;
         try
         {
             int w = r.Width, hgt = r.Height;
@@ -93,44 +94,318 @@ internal static class BackdropSample
             screen = GetDC(IntPtr.Zero);
             if (screen == IntPtr.Zero) return false;
             if (!EnsureSurface(screen, w, hgt)) return false;
-
-            if (excludeOwn)
-            {
-                // 先等一帧过去，再把窗口从截屏里剔掉：BitBlt 读屏幕 DC 会立刻按当前 affinity 取到底下内容
-                // （2026-12-20 实测，不必再等一帧），比在剔掉之后 DwmFlush 少强制呈现一帧缺窗口的画面；
-                // 但全宽 BitBlt 本身 8–13ms，录屏仍可能撞进排除窗口，需后续方案彻底解决。
-                DwmFlush();
-                uint pid = (uint)Environment.ProcessId;
-                EnumWindows((h, _) =>
-                {
-                    if (GetWindowThreadProcessId(h, out uint p) != 0 && p == pid && IsWindowVisible(h)
-                        && Intersects(h, r) && SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE))
-                        excluded.Add(h);
-                    return true;
-                }, IntPtr.Zero);
-            }
             if (!BitBlt(_cacheMemory, 0, 0, w, hgt, screen, r.Left, r.Top, SRCCOPY)) return false;
             GdiFlush();
-            RestoreExcluded(excluded);
-            restored = true;
             Marshal.Copy(_cacheBits, pixels, 0, w * hgt * 4);
             return true;
         }
         finally
         {
-            if (!restored) RestoreExcluded(excluded);
             if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
         }
     }
 
+    // ── 逐窗口 Windows.Graphics.Capture 合成（2026-12-30，主路径）──
+    //
+    // 和 GodrezJr2/MacDock 同一套路：玻璃底下的应用窗口各起一路 WGC（Core/WindowCapture.cs）实时抓，
+    // 桌面壁纸用 PrintWindow(Progman/WorkerW) 拿一次缓存起来；合成时从底到顶把窗口画面叠到壁纸上。
+    // 还没有帧（刚起会话/启动失败）的窗口这一帧先退回 PrintWindow 补上，不让玻璃闪空。
+    // 不再挂 WDA_EXCLUDEFROMCAPTURE，所以截图/录屏里玻璃里的窗口不会缺块。
+
+    static readonly WindowCapturePool LivePool = new();
+    static WinSurface? _desk;
+    static IntPtr _deskHost;
+    static int _deskLeft, _deskTop;
+    static long _deskStamp;
+    static string _deskSig = "";
+
+    /// <summary>Dock 与岛都藏了：把所有 WGC 会话停掉。</summary>
+    public static void ReleaseLiveCaptures() => LivePool.ReleaseAll();
+
+    static bool GrabWgc(RECT r, byte[] pixels)
+    {
+        int w = r.Width, hgt = r.Height;
+        if (w < 1 || hgt < 1 || pixels.Length < (long)w * hgt * 4) return false;
+        if (!WindowCapturePool.IsSupported) return false;
+        pixels.AsSpan(0, w * hgt * 4).Clear();
+        if (!FillDesktop(r, pixels)) return false;
+        var spots = WindowList.Under(r);
+        LivePool.Update(spots);
+        if (spots.Count > 0) LivePool.WaitFirstFrames(spots, 45);
+        for (int i = 0; i < spots.Count; i++)
+        {
+            var s = spots[i];
+            if (LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out var cropRect, out var crop, out bool hasAlpha))
+                BlitCrop(pixels, w, hgt, r, cropRect, crop, hasAlpha);
+            else
+                PrintWindowPixels(s.Hwnd, s.Rect, r, pixels);
+        }
+        return true;
+    }
+
+    static bool FillDesktop(RECT r, byte[] pixels)
+    {
+        var s = EnsureDesktop(r);
+        if (s is null) return false;
+        int left = Math.Max(r.Left, _deskLeft), top = Math.Max(r.Top, _deskTop);
+        int right = Math.Min(r.Right, _deskLeft + s.W), bottom = Math.Min(r.Bottom, _deskTop + s.H);
+        if (right <= left || bottom <= top) return false;
+        int w = right - left, h = bottom - top;
+        for (int y = 0; y < h; y++)
+            Marshal.Copy(IntPtr.Add(s.Bits, ((top - _deskTop + y) * s.W + (left - _deskLeft)) * 4),
+                pixels, ((top - r.Top + y) * r.Width + (left - r.Left)) * 4, w * 4);
+        return true;
+    }
+
+    static WinSurface? EnsureDesktop(RECT r)
+    {
+        IntPtr host = FindDesktopHost();
+        if (host == IntPtr.Zero) return null;
+        if (!GetWindowRect(host, out var wr) || wr.Width < 1 || wr.Height < 1) return null;
+        string sig = DesktopSignature(host, wr);
+        long now = Environment.TickCount64;
+        bool fresh = _desk is not null && _deskHost == host && _desk.W == wr.Width && _desk.H == wr.Height
+            && sig == _deskSig && now - _deskStamp < 5000;
+        if (!fresh)
+        {
+            var s = EnsureWinSurface(host, wr.Width, wr.Height);
+            if (s is not null && PrintWindow(host, s.Dc, PW_RENDERFULLCONTENT))
+            {
+                _desk = s; _deskHost = host; _deskLeft = wr.Left; _deskTop = wr.Top;
+                _deskStamp = now; _deskSig = sig;
+            }
+            else if (!WinSurfaces.TryGetValue(host, out var cur) || !ReferenceEquals(cur, _desk))
+                return null;   // 桌面 PrintWindow 失败且没有仍有效的旧缓存：退回旧合成
+        }
+        return _desk;
+    }
+
+    static IntPtr FindDesktopHost()
+    {
+        var prog = FindWindow("Progman", null);
+        if (prog != IntPtr.Zero && IsWindowVisible(prog)) return prog;
+        IntPtr bottom = IntPtr.Zero;
+        EnumWindows((h, _) =>
+        {
+            if (IsWindowVisible(h) && NativeMethods.GetClassName(h) == "WorkerW") bottom = h;
+            return true;
+        }, IntPtr.Zero);
+        return bottom != IntPtr.Zero ? bottom : prog;
+    }
+
+    static string DesktopSignature(IntPtr host, RECT wr)
+    {
+        var sb = new System.Text.StringBuilder(520);
+        SystemParametersInfo(SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0);
+        return $"{host.ToInt64()}|{wr.Width}x{wr.Height}|{GetSysColor(1)}|{sb}";
+    }
+
+    static void BlitCrop(byte[] dst, int dstW, int dstH, RECT region, RECT cropRect, byte[] crop, bool hasAlpha)
+    {
+        int cw = cropRect.Width, ch = cropRect.Height;
+        if (cw <= 0 || ch <= 0) return;
+        int dx = cropRect.Left - region.Left, dy = cropRect.Top - region.Top;
+        if (dx < 0 || dy < 0 || dx + cw > dstW || dy + ch > dstH) return;
+        if (!hasAlpha)
+        {
+            for (int y = 0; y < ch; y++)
+                Buffer.BlockCopy(crop, y * cw * 4, dst, ((dy + y) * dstW + dx) * 4, cw * 4);
+            return;
+        }
+        // WGC 带 alpha 的窗口（圆角窗口、透明浮层）：按预乘 alpha 的标准 source-over 叠到壁纸上
+        for (int y = 0; y < ch; y++)
+        {
+            int srow = y * cw * 4, drow = ((dy + y) * dstW + dx) * 4;
+            for (int x = 0; x < cw; x++)
+            {
+                int si = srow + x * 4, di = drow + x * 4, a = crop[si + 3];
+                if (a == 0) continue;
+                if (a == 255)
+                {
+                    dst[di] = crop[si]; dst[di + 1] = crop[si + 1]; dst[di + 2] = crop[si + 2];
+                }
+                else
+                {
+                    int inv = 255 - a;
+                    dst[di] = (byte)Math.Min(255, crop[si] + (dst[di] * inv + 127) / 255);
+                    dst[di + 1] = (byte)Math.Min(255, crop[si + 1] + (dst[di + 1] * inv + 127) / 255);
+                    dst[di + 2] = (byte)Math.Min(255, crop[si + 2] + (dst[di + 2] * inv + 127) / 255);
+                }
+                dst[di + 3] = 255;
+            }
+        }
+    }
+
+    static void PrintWindowPixels(IntPtr hwnd, RECT frameRect, RECT r, byte[] pixels)
+    {
+        if (!GetWindowRect(hwnd, out var wr)) return;
+        var s = EnsureWinSurface(hwnd, wr.Width, wr.Height);
+        if (s is null) return;
+        if (!PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT)) return;
+        GdiFlush();
+        CopySurfaceCrop(s, wr, r, pixels);
+    }
+
+    static void CopySurfaceCrop(WinSurface s, RECT wr, RECT r, byte[] pixels)
+    {
+        int left = Math.Max(wr.Left, r.Left), top = Math.Max(wr.Top, r.Top);
+        int right = Math.Min(wr.Right, r.Right), bottom = Math.Min(wr.Bottom, r.Bottom);
+        if (right <= left || bottom <= top) return;
+        int w = right - left, h = bottom - top;
+        for (int y = 0; y < h; y++)
+            Marshal.Copy(IntPtr.Add(s.Bits, ((top - wr.Top + y) * s.W + (left - wr.Left)) * 4),
+                pixels, ((top - r.Top + y) * r.Width + (left - r.Left)) * 4, w * 4);
+    }
+
+    // ── 排他截屏兜底：PrintWindow 逐窗口合成（WGC 不可用时）──
+    //
+    // 本机 WDA 排他截屏经 GDI BitBlt 读成纯黑（capture mean=(0,0,0)），液态副本一直是黑板；
+    // 实测 PrintWindow(PW_RENDERFULLCONTENT) 对 Chromium/Electron 窗口与 Progman 桌面都能拿到真实画面
+    // （WorkBuddy AI mean=(247,247,247)、Progman mean=(31,26,24)），所以改为按 Z 序从底到顶逐窗口合成。
+
+    const uint PW_RENDERFULLCONTENT = 2;
+    const uint SPI_GETDESKWALLPAPER = 0x0073;
+
+    [DllImport("user32.dll")]
+    static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+
+    [DllImport("user32.dll")]
+    static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(EnumProc cb, IntPtr l);
+
+    delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SystemParametersInfo(uint action, uint param, System.Text.StringBuilder? data, uint winIni);
+
+    [DllImport("user32.dll")]
+    static extern int GetSysColor(int index);
+
+    sealed class WinSurface
+    {
+        public IntPtr Dc, Bmp, Bits, Old;
+        public int W, H;
+    }
+
+    static readonly Dictionary<IntPtr, WinSurface> WinSurfaces = new();
+
+    static WinSurface? EnsureWinSurface(IntPtr hwnd, int ww, int wh)
+    {
+        if (ww < 1 || wh < 1) return null;
+        if (WinSurfaces.TryGetValue(hwnd, out var s) && s.W == ww && s.H == wh) return s;
+        if (s is not null) DisposeSurface(hwnd, s);
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) return null;
+        try
+        {
+            IntPtr dc = CreateCompatibleDC(screen);
+            if (dc == IntPtr.Zero) return null;
+            var bmi = new BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = ww;
+            bmi.bmiHeader.biHeight = -wh;   // 自上而下
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            IntPtr bmp = CreateDIBSection(dc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (bmp == IntPtr.Zero || bits == IntPtr.Zero)
+            {
+                if (bmp != IntPtr.Zero) DeleteObject(bmp);
+                DeleteDC(dc);
+                return null;
+            }
+            IntPtr old = SelectObject(dc, bmp);
+            s = new WinSurface { Dc = dc, Bmp = bmp, Bits = bits, Old = old, W = ww, H = wh };
+            WinSurfaces[hwnd] = s;
+            return s;
+        }
+        finally { ReleaseDC(IntPtr.Zero, screen); }
+    }
+
+    static void DisposeSurface(IntPtr hwnd, WinSurface s)
+    {
+        SelectObject(s.Dc, s.Old);
+        DeleteObject(s.Bmp);
+        DeleteDC(s.Dc);
+        WinSurfaces.Remove(hwnd);
+    }
+
+    static bool GrabComposite(RECT r, byte[] pixels)
+    {
+        int w = r.Width, hgt = r.Height;
+        if (w < 1 || hgt < 1 || pixels.Length < (long)w * hgt * 4) return false;
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) return false;
+        try
+        {
+            if (!EnsureSurface(screen, w, hgt)) return false;
+            IntPtr desktop = FindDesktopHost();
+            BlitWindow(desktop, screen, r);
+            var windows = new List<IntPtr>();
+            EnumWindows((h, _) =>
+            {
+                if (h == desktop || !IsWindowVisible(h)) return true;
+                if (GetWindowThreadProcessId(h, out uint pid) == 0 || pid == (uint)Environment.ProcessId) return true;
+                if (!Intersects(h, r) || IsSkipWindow(h)) return true;
+                windows.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            // EnumWindows 返回顶 → 底，反向从底到顶叠
+            for (int i = windows.Count - 1; i >= 0; i--) BlitWindow(windows[i], screen, r);
+            GdiFlush();
+            Marshal.Copy(_cacheBits, pixels, 0, w * hgt * 4);
+            TrimWinSurfaces();
+            return true;
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+
+    static void BlitWindow(IntPtr hwnd, IntPtr screen, RECT r)
+    {
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var wr)) return;
+        int left = Math.Max(wr.Left, r.Left), top = Math.Max(wr.Top, r.Top);
+        int right = Math.Min(wr.Right, r.Right), bottom = Math.Min(wr.Bottom, r.Bottom);
+        if (right <= left || bottom <= top) return;
+        var s = EnsureWinSurface(hwnd, wr.Width, wr.Height);
+        if (s is null) return;
+        if (PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT))
+            BitBlt(_cacheMemory, left - r.Left, top - r.Top, right - left, bottom - top,
+                s.Dc, left - wr.Left, top - wr.Top, SRCCOPY);
+    }
+
+    static bool IsSkipWindow(IntPtr h)
+    {
+        const long WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20;
+        long ex = (long)GetWindowLongPtr(h, -20);
+        // 点击穿透的透明浮层（Nahimic 等）PrintWindow 是黑的，叠上去会遮住真实内容
+        if ((ex & WS_EX_LAYERED) != 0 && (ex & WS_EX_TRANSPARENT) != 0) return true;
+        string cls = GetClassName(h);
+        return cls is "Windows.UI.Core.CoreWindow" or "Shell_TrayWnd" or "WorkerW" or "Progman";
+    }
+
+    static void TrimWinSurfaces()
+    {
+        if (WinSurfaces.Count == 0) return;
+        var dead = new List<IntPtr>();
+        foreach (var kv in WinSurfaces) if (!IsWindow(kv.Key)) dead.Add(kv.Key);
+        foreach (var h in dead) DisposeSurface(h, WinSurfaces[h]);
+    }
+
     static bool Intersects(IntPtr h, RECT r) =>
         GetWindowRect(h, out var wr) && wr.Left < r.Right && wr.Right > r.Left && wr.Top < r.Bottom && wr.Bottom > r.Top;
-
-    static void RestoreExcluded(List<IntPtr> excluded)
-    {
-        foreach (IntPtr h in excluded) SetWindowDisplayAffinity(h, WDA_NONE);
-        excluded.Clear();
-    }
 
     const uint SRCCOPY = 0x00CC0020;
 }
@@ -195,44 +470,62 @@ internal static class BackdropWatch
 }
 
 /// <summary>
-/// 自适应档位的过渡：第一个读数直接落位（玻璃刚出现时不该看见它从默认档漂过去），之后的变化
-/// 每 24ms 走一档（满量程 12 档约 0.29s）—— Apple 的说法是"constantly, subtly changing"。
+/// 自适应档位的过渡：第一个读数直接落位（玻璃刚出现时不该看见它从默认档漂过去），之后的变化用
+/// 临界阻尼弹簧阶跃响应（<see cref="Core.Easing.CriticallyDamped"/>，无回弹）在 ~1.4s 内连续走完，
+/// 而不是一格一格线性跳或 smootherstep 那种先僵住再猛走 —— 起步就有柔和响应，极性过 0 时自然隐没再显现，
+/// 不会有"卡一下"的停顿感。中途目标再变就从当前值重新起一段同样的曲线；每帧按真实流逝时间求值。
+/// （2026-12-30 用户批注"再慢一点"→"再慢"→参考 iPhone 动态锁屏壁纸算法后定 1.4s：0.46 → 0.72 → 1.0 → 1.4s。）
 /// </summary>
 internal sealed class TintFader
 {
-    readonly Action<int> _apply;
-    readonly DispatcherTimer _timer;
-    int _level;
-    int _target = -1;
+    const int FrameMs = 15;
+    public const double DefaultPeriodMs = 1400;
+    /// <summary>过渡时长（毫秒），设置页可调；下次 Tick 起生效。</summary>
+    public static double PeriodMs { get; set; } = DefaultPeriodMs;
 
-    public TintFader(Action<int> apply)
+    readonly Action<double> _apply;
+    readonly DispatcherTimer _timer;
+    double _level;
+    double _from;
+    double _target = -1;
+    long _startMs;
+
+    public TintFader(Action<double> apply)
     {
         _apply = apply;
-        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(24) };
+        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(FrameMs) };
         _timer.Tick += (_, _) => Step();
     }
 
-    public int Level => _level;
+    public double Level => _level;
 
-    public void MoveTo(int level)
+    public void MoveTo(double level)
     {
         level = Math.Clamp(level, 0, GlassStyle.TintSteps);
         if (_target < 0)
         {
-            _target = _level = level;
+            _from = _target = _level = level;
             _apply(level);
             return;
         }
-        if (level == _target) return;
+        if (Math.Abs(level - _target) < 0.01) return;
+        _from = _level;
         _target = level;
+        _startMs = Environment.TickCount64;
         if (!_timer.IsEnabled) _timer.Start();
     }
 
     void Step()
     {
-        if (_level == _target) { _timer.Stop(); return; }
-        _level += Math.Sign(_target - _level);
-        _apply(_level);
-        if (_level == _target) _timer.Stop();
+        long now = Environment.TickCount64;
+        double t = Math.Clamp((now - _startMs) / Math.Max(1, PeriodMs), 0, 1);
+        double e = Core.Easing.CriticallyDamped(t);
+        double next = t >= 1 ? _target : _from + (_target - _from) * e;
+        if (Math.Abs(next - _level) > 1e-4)
+        {
+            _level = next;
+            _apply(next);
+        }
+        if (t >= 1) { _level = _target; _timer.Stop(); }
     }
 }

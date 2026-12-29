@@ -86,6 +86,18 @@ internal sealed class DockSettings
     /// <summary>Appearance: "system" follows Windows, "light" or "dark" forces the theme.</summary>
     public string Theme { get; set; } = "system";
 
+    /// <summary>Dock 玻璃中段透明度（0–100%，越大中段越透；上下两端保持厚边）。</summary>
+    public double DockGlassTransparency { get; set; } = 50;
+
+    /// <summary>Dock 上下两条渐变描边的亮度（0–200%，100 = 默认；不影响音乐灵动岛）。</summary>
+    public double DockRimStrength { get; set; } = 100;
+
+    /// <summary>Dock 上下描边的渐变程度（0–100%）：0 = 通长等亮，100 = 两端完全淡出、中间最亮。</summary>
+    public double DockRimGradient { get; set; } = 100;
+
+    /// <summary>玻璃墨色跟随背后亮度变化的过渡时长（毫秒，300–3000）。</summary>
+    public double GlassTransitionMs { get; set; } = 1400;
+
     /// <summary>The monitor the dock lives on (<c>\\.\DISPLAY2</c>); empty = the primary monitor, whichever it is.</summary>
     public string Display { get; set; } = "";
 
@@ -125,6 +137,10 @@ internal sealed class DockSettings
         IslandPosition = NormalizeIslandPosition(IslandPosition);
         DesktopExitStyle = NormalizeDesktopExitStyle(DesktopExitStyle);
         if (DesktopEdgeGap is double gap) DesktopEdgeGap = Math.Clamp(gap, 0, 40);
+        DockGlassTransparency = Math.Clamp(double.IsFinite(DockGlassTransparency) ? DockGlassTransparency : 50, 0, 100);
+        DockRimStrength = Math.Clamp(double.IsFinite(DockRimStrength) ? DockRimStrength : 100, 0, 200);
+        DockRimGradient = Math.Clamp(double.IsFinite(DockRimGradient) ? DockRimGradient : 100, 0, 100);
+        GlassTransitionMs = Math.Clamp(double.IsFinite(GlassTransitionMs) ? GlassTransitionMs : 1400, 300, 3000);
         IconSize = Math.Clamp(IconSize, 16, 128);
         double ratio = MagnifiedSize > 0 ? MagnifiedSize / IconSize : DefaultMagnificationRatio;
         if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < MinMagnificationRatio || ratio > MaxMagnificationRatio)
@@ -165,6 +181,10 @@ internal sealed class DockSettings
         IslandPosition = other.IslandPosition;
         Language = other.Language;
         Theme = other.Theme;
+        DockGlassTransparency = other.DockGlassTransparency;
+        DockRimStrength = other.DockRimStrength;
+        DockRimGradient = other.DockRimGradient;
+        GlassTransitionMs = other.GlassTransitionMs;
         Display = other.Display;
         FollowPointer = other.FollowPointer;
     }

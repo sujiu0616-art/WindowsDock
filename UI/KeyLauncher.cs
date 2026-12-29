@@ -19,6 +19,8 @@ internal static class KeyLauncher
     const uint WM_QUIT = 0x0012;
     const uint LLKHF_INJECTED = 0x10;
     const uint VK_ESCAPE = 0x1B;
+    /// <summary>F3：直接打开启动台的「文件」页（F5 留给系统/应用刷新；用户 2026-12-30 定）。</summary>
+    public const int FilesKey = 0x72;   // VK_F3
 
     [StructLayout(LayoutKind.Sequential)]
     struct KBDLLHOOKSTRUCT
@@ -89,6 +91,9 @@ internal static class KeyLauncher
 
     /// <summary>启动台热键的动作；由 DockWindow 接管（用于判断全屏时不响应）。</summary>
     public static Action? OnLaunchpadTap;
+
+    /// <summary>F3 打开启动台「文件」页的动作；由 DockWindow 接管。</summary>
+    public static Action? OnFilesTap;
 
     /// <summary>
     /// 按下 Win 时通知（**不拦截**，原生开始菜单照常弹出）。
@@ -246,6 +251,26 @@ internal static class KeyLauncher
                             DispatchLaunchpad();
                         }
                     }
+                    // F3：直接打开启动台的「文件」页（和 F4 同样的修饰键/节流规则）。
+                    if (FilesKey != _boundKey && info.vkCode == (uint)FilesKey)
+                    {
+                        if (modifiersHeld)
+                        {
+                            long t = Environment.TickCount64;
+                            if (t - _lastModifierLog > 5000)
+                            {
+                                _lastModifierLog = t;
+                                Log.Info("Files page key: a modifier key is held, ignored");
+                            }
+                            return CallNextHookEx(_hook, code, wParam, lParam);
+                        }
+                        long now = Environment.TickCount64;
+                        if (now - _lastOpenTicks > 220)
+                        {
+                            _lastOpenTicks = now;
+                            DispatchFilesPage();
+                        }
+                    }
                 }
             }
         }
@@ -254,6 +279,29 @@ internal static class KeyLauncher
             // 钩子回调里绝不抛
         }
         return CallNextHookEx(_hook, code, wParam, lParam);
+    }
+
+    static void DispatchFilesPage()
+    {
+        Log.Info($"KeyLauncher: launchpad files hotkey fired (vk={FilesKey})");
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        dispatcher?.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                if (OnFilesTap is not null) OnFilesTap();
+                else if (LaunchpadWindow.IsOpen)
+                {
+                    if (LaunchpadWindow.IsShowingFiles) LaunchpadWindow.CloseIfOpen();
+                    else LaunchpadWindow.ShowFilesPage();
+                }
+                else LaunchpadWindow.Open(filesPage: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Opening the Launchpad Files page from a key");
+            }
+        }), DispatcherPriority.Input);
     }
 
     static void DispatchLaunchpad()

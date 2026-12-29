@@ -17,6 +17,12 @@ internal sealed class UiTheme
     public bool Dark { get; }
     public bool HighContrast { get; }
     public Brush Window { get; }
+    /// <summary>设置窗口主体底：极轻的纵向冷调渐变，给悬浮卡片留出空气层。</summary>
+    public Brush Surface { get; }
+    /// <summary>侧栏底色：比主体略沉一档，和右侧白卡形成三层层次。</summary>
+    public Brush NavPanel { get; }
+    /// <summary>卡片顶部内沿的渐隐高光，用来立住玻璃片边缘而不做整圈线框。</summary>
+    public Brush CardHighlight { get; }
     public Brush Card { get; }
     public Brush Field { get; }
     public Brush FieldHover { get; }
@@ -30,6 +36,8 @@ internal sealed class UiTheme
     public Brush AccentHover { get; }
     public Brush AccentPressed { get; }
     public Brush AccentSoft { get; }
+    /// <summary>侧栏选中项的强调细条。</summary>
+    public Brush SectionMarker { get; }
     /// <summary>强调色填充上的文字：深色主题用深字（白字在亮紫上只有 3.44:1，不达 4.5:1）。</summary>
     public Brush AccentText { get; }
     public Brush Danger { get; }
@@ -37,6 +45,8 @@ internal sealed class UiTheme
     public Brush FocusRing { get; }
     public Brush TrackOff { get; }
     public Brush Thumb { get; }
+    /// <summary>整行悬停的极轻底色：比 RowHover 克制，避免白卡被涂花。</summary>
+    public Brush RowTint { get; }
     public Brush RowHover { get; }
     public Brush RowPressed { get; }
     public Brush FieldPressed { get; }
@@ -51,6 +61,9 @@ internal sealed class UiTheme
         {
             // Windows 高对比度主题：不用硬编码颜色，全部跟随系统调色板，否则黑底白字主题下会看不见。
             Window = SystemColors.WindowBrush;
+            Surface = SystemColors.WindowBrush;
+            NavPanel = SystemColors.ControlBrush;
+            CardHighlight = SystemColors.WindowTextBrush;
             Card = SystemColors.WindowBrush;
             Field = SystemColors.ControlBrush;
             FieldHover = SystemColors.ControlDarkBrush;
@@ -64,9 +77,11 @@ internal sealed class UiTheme
             AccentHover = SystemColors.HighlightBrush;
             AccentPressed = SystemColors.HighlightBrush;
             AccentSoft = Alpha(SystemColors.HighlightColor, 0x40);
+            SectionMarker = SystemColors.HighlightBrush;
             AccentText = SystemColors.HighlightTextBrush;
             TrackOff = SystemColors.GrayTextBrush;
             Thumb = SystemColors.WindowBrush;
+            RowTint = Alpha(SystemColors.HighlightColor, 0x20);
             RowHover = Alpha(SystemColors.HighlightColor, 0x30);
             RowPressed = Alpha(SystemColors.HighlightColor, 0x50);
             CloseHover = SystemColors.ControlBrush;
@@ -74,30 +89,45 @@ internal sealed class UiTheme
             FocusRing = SystemColors.WindowTextBrush;
             return;
         }
-        // 对比度只加在输入边界/焦点/状态上；卡片不再描边，关闭轨道回到轻量值（上一轮拉太狠导致线框感）。
+        // 对比度只加在输入边界/焦点/状态上；卡片不再描边，靠底色、高光与留白分层。
         Window = Solid(dark ? 0xFF1A1A1D : 0xFFF2F2F5);
-        Card = Solid(dark ? 0xFF242428 : 0xFFFFFFFF);
-        Field = Solid(dark ? 0xFF2D2D33 : 0xFFF0F0F4);
-        FieldHover = Solid(dark ? 0xFF36363D : 0xFFE8E8EE);
-        FieldPressed = Solid(dark ? 0xFF40404A : 0xFFDEDEE6);
-        Border = Solid(dark ? 0xFF4E4E5A : 0xFFD0D0DA);
-        Divider = Solid(dark ? 0xFF303037 : 0xFFEEEEF2);
-        DividerFade = Fade(dark ? 0xFF303037 : 0xFFEEEEF2);
+        Surface = Vertical(dark ? 0xFF26262C : 0xFFF8F8FB, dark ? 0xFF1C1C21 : 0xFFEAEAF1);
+        NavPanel = Solid(dark ? 0xFF202025 : 0xFFEFEFF5);
+        CardHighlight = Fade(dark ? 0x1CFFFFFF : 0x9EFFFFFF);
+        Card = Solid(dark ? 0xFF2B2B31 : 0xFFFFFFFF);
+        Field = Solid(dark ? 0xFF34343B : 0xFFF0F0F4);
+        FieldHover = Solid(dark ? 0xFF3D3D46 : 0xFFE8E8EE);
+        FieldPressed = Solid(dark ? 0xFF474752 : 0xFFDEDEE6);
+        Border = Solid(dark ? 0xFF555562 : 0xFFD8D8E2);
+        Divider = Solid(dark ? 0xFF383840 : 0xFFEEEEF2);
+        DividerFade = Fade(dark ? 0xFF383840 : 0xFFEEEEF2);
         Text = Solid(dark ? 0xFFF4F4F6 : 0xFF1D1D20);
         Muted = Solid(dark ? 0xFFAEAEB8 : 0xFF5E5E68);
         Accent = Solid(dark ? 0xFF9384FF : 0xFF6B58E8);
         AccentHover = Solid(dark ? 0xFFA79BFF : 0xFF5C49DB);
         AccentPressed = Solid(dark ? 0xFF8575F0 : 0xFF4F3EC9);
         AccentSoft = Solid(dark ? 0x359384FF : 0x246B58E8);
+        SectionMarker = Solid(dark ? 0xAA9384FF : 0x996B58E8);
         AccentText = Solid(dark ? 0xFF14121F : 0xFFFFFFFF);
         TrackOff = Solid(dark ? 0xFF4E4E5A : 0xFFC7C7D2);
         Thumb = Solid(0xFFFFFFFF);
-        RowHover = Solid(dark ? 0x24FFFFFF : 0x12000000);
-        RowPressed = Solid(dark ? 0x33FFFFFF : 0x1C000000);
+        RowTint = Solid(dark ? 0x0DFFFFFF : 0x07000000);
+        RowHover = Solid(dark ? 0x1CFFFFFF : 0x0D000000);
+        RowPressed = Solid(dark ? 0x2BFFFFFF : 0x16000000);
         CloseHover = Solid(dark ? 0xFF3A3A42 : 0xFFE8E8EE);
         Danger = Solid(dark ? 0xFFFF8A8A : 0xFFB3261E);
         FocusRing = Solid(dark ? 0xFFFFFFFF : 0xFF1D1D20);
     }
+
+    static Brush Vertical(long topArgb, long bottomArgb)
+    {
+        var brush = new LinearGradientBrush(ColorFrom(topArgb), ColorFrom(bottomArgb), 90);
+        brush.Freeze();
+        return brush;
+    }
+
+    static Color ColorFrom(long argb) =>
+        Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
 
     static Brush Solid(long argb)
     {
@@ -1173,6 +1203,7 @@ internal sealed class SquircleShadow : FrameworkElement
     const int Steps = 20;
     readonly double _plateMargin, _radius, _extent, _drop;
     readonly Pen[] _pens;
+    readonly Brush _fill;
 
     public SquircleShadow(double plateMargin, double plateRadius, double extent, double drop, double peak)
     {
@@ -1181,6 +1212,9 @@ internal sealed class SquircleShadow : FrameworkElement
         _extent = extent;
         _drop = drop;
         IsHitTestVisible = false;
+        byte fillAlpha = (byte)Math.Round(255 * Math.Clamp(peak, 0, 1));
+        _fill = new SolidColorBrush(Color.FromArgb(fillAlpha, 0, 0, 0));
+        _fill.Freeze();
         double step = extent / Steps;
         _pens = new Pen[Steps];
         for (int k = 0; k < Steps; k++)
@@ -1200,6 +1234,9 @@ internal sealed class SquircleShadow : FrameworkElement
         double w = ActualWidth - _plateMargin * 2, h = ActualHeight - _plateMargin * 2;
         if (w <= 0 || h <= 0) return;
         var plate = new Rect(_plateMargin, _plateMargin + _drop, w, h);
+        // 先铺满下沉后的影子底板：只画外圈描边时，下移 _drop 会让影子从 panel 底边往下空出一条
+        // 没影子的亮带，再突然出现一圈灰边（亮色背景上的"下巴"）；填实之后从面板底沿开始连续渐隐。
+        dc.DrawGeometry(_fill, null, Squircle.Create(plate, _radius));
         double step = _extent / Steps;
         for (int k = 0; k < Steps; k++)
         {

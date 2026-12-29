@@ -107,6 +107,9 @@ internal sealed class LaunchpadWindow : Window
     readonly Image _frost = new() { Stretch = Stretch.Fill, IsHitTestVisible = false };
     readonly TextBox _search;
     readonly TextBlock _placeholder;
+    readonly SquircleSurface _appsTab, _filesTab;
+    readonly TextBlock _appsTabLabel, _filesTabLabel;
+    readonly Brush _tabActiveFill, _tabActiveBorder;
     readonly TextBlock _message;
     readonly AppList _list;
     readonly SquircleSurface _thumb;
@@ -114,6 +117,10 @@ internal sealed class LaunchpadWindow : Window
     CancellationTokenSource _cancel = new();
     readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _divider;
     readonly Dictionary<LaunchpadEntry, List<TileView>> _tilesByEntry = new();
+    /// <summary>启动台当前页：false = 应用，true = 桌面文件（只读收纳，按类型 + 名称排序）。</summary>
+    bool _filesPage;
+    bool _filesLoaded;
+    List<LaunchpadEntry> _desktopFiles = [];
     // 启动台设置（设置窗口里可改；每次打开窗口时用缓存值先画、后台重读再按需刷新）
     bool _showSuggestions = true;
     List<AppCategory> _categoryOrder = AppCategories.Order(null);
@@ -148,6 +155,7 @@ internal sealed class LaunchpadWindow : Window
     long _scrollLastTick;
     bool _scrollAnimating;
     PopMenu? _menu;
+    readonly List<ShellNewMenu> _newMenuSessions = [];
     bool _dialogOpen;          // 选图标的文件对话框开着：焦点在它那里，不算"点到了外面"
     bool _scanning = true;
     bool _shown;
@@ -171,6 +179,8 @@ internal sealed class LaunchpadWindow : Window
         _tileSelected = dark ? DarkSelected : LightSelected;
         _tileOutline = dark ? DarkOutline : LightOutline;
         _divider = dark ? DarkDivider : LightDivider;
+        _tabActiveFill = dark ? Frozen(0xFF, 0xFF, 0xFF, 0x26) : Frozen(0xFF, 0xFF, 0xFF, 0xE6);
+        _tabActiveBorder = dark ? DarkOutline : LightSearchBorder;
         var thumb = dark ? DarkThumb : LightThumb;
 
         // 启动台设置与常用排序先套进程内缓存（避免在 UI 线程同步拿全局配置锁读盘 + EnumWindows 解析应用身份）；
@@ -265,7 +275,9 @@ internal sealed class LaunchpadWindow : Window
         // 左右用 ContentInset（首/末图标外沿），搜索框两端与分类标题、「显示全部」对齐（评审第 3 条）。
         // 用户 2026-12-28：搜索框**外面**左侧放 WindowsDock 自己的线稿轮廓（无底板）；右侧不再放按钮（展开全部已删）。
         var header = new Grid { Height = _layout.HeaderHeight };
-        searchBox.Margin = new Thickness(_layout.ContentInset, 0, _layout.ContentInset, 0);
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchBox.Margin = new Thickness(_layout.ContentInset, 0, 8, 0);
         header.Children.Add(searchBox);
 
         double brandSize = _layout.SearchHeight * 1.05;
@@ -289,6 +301,62 @@ internal sealed class LaunchpadWindow : Window
             AutomationProperties.SetName(brandImage, AppInfo.Name);
             header.Children.Add(brandImage);
         }
+
+        // ── 顶栏右侧页面切换：应用 / 桌面文件（只读收纳桌面普通文件与文件夹）──
+        double tabHeight = _layout.SearchHeight;
+        TextBlock MakeTabLabel(string text)
+        {
+            var label = new TextBlock
+            {
+                Text = text,
+                FontFamily = Font,
+                FontSize = _layout.SearchTextSize * 0.92,
+                Foreground = _subtle,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            Typo.Crisp(label);
+            return label;
+        }
+        SquircleSurface MakeTab(TextBlock label, bool active, Action onClick)
+        {
+            var tab = new SquircleSurface
+            {
+                Height = tabHeight,
+                Radius = tabHeight / 2,
+                Padding = new Thickness(tabHeight * 0.55, 0, tabHeight * 0.55, 0),
+                Margin = new Thickness(6, 0, 0, 0),
+                Background = active ? _tabActiveFill : Brushes.Transparent,
+                BorderBrush = active ? _tabActiveBorder : Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                Child = label,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            tab.MouseEnter += (_, _) =>
+            {
+                bool selected = tab == _appsTab ? !_filesPage : _filesPage;
+                if (!selected) tab.Background = _tileHover;
+            };
+            tab.MouseLeave += (_, _) => SyncTabs();
+            tab.MouseLeftButtonUp += (_, e) => { e.Handled = true; onClick(); };
+            return tab;
+        }
+        _appsTabLabel = MakeTabLabel(Loc.T("Apps"));
+        _filesTabLabel = MakeTabLabel(Loc.T("Files"));
+        _appsTab = MakeTab(_appsTabLabel, true, () => SetPage(false));
+        _filesTab = MakeTab(_filesTabLabel, false, () => SetPage(true));
+        var tabs = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, _layout.ContentInset, 0),
+        };
+        tabs.Children.Add(_appsTab);
+        tabs.Children.Add(_filesTab);
+        Grid.SetColumn(tabs, 1);
+        header.Children.Add(tabs);
+        SyncTabs();
 
         // ── 列表：按分类分段，只把看得见的那几段放进可视树（虚拟化）──
         // ItemsControl 默认模板里没有 ScrollViewer：要滚动必须自己把它包进一个 ScrollViewer，
@@ -385,6 +453,14 @@ internal sealed class LaunchpadWindow : Window
             StrokeThickness = 1,
             IsHitTestVisible = false,
         });
+        // 「文件」页在空白处右键：弹出和桌面右键对齐的系统「新建」子菜单（见 Core/ShellNewMenu.cs）。
+        // 磁贴自己处理了右键（args.Handled=true），事件不会再冒到这里。
+        panel.MouseRightButtonUp += (_, args) =>
+        {
+            if (!_filesPage || _search.IsMouseOver) return;
+            args.Handled = true;
+            ShowFilesBackgroundMenu();
+        };
         Content = panel;
 
         // Win+D / 显示桌面 会把面板也最小化：macOS 这种情况下就是直接关掉。
@@ -411,6 +487,52 @@ internal sealed class LaunchpadWindow : Window
     /// <summary>当前这次打开对应的偏好加载任务：Start 在首次布局前 await 它，避免首帧用旧偏好画出后又整棵重建。</summary>
     Task _prefsTask = Task.CompletedTask;
 
+    void SyncTabs()
+    {
+        bool appsActive = !_filesPage;
+        _appsTab.Background = appsActive ? _tabActiveFill : Brushes.Transparent;
+        _appsTab.BorderBrush = appsActive ? _tabActiveBorder : Brushes.Transparent;
+        _filesTab.Background = appsActive ? Brushes.Transparent : _tabActiveFill;
+        _filesTab.BorderBrush = appsActive ? Brushes.Transparent : _tabActiveBorder;
+        _appsTabLabel.Foreground = appsActive ? _text : _subtle;
+        _filesTabLabel.Foreground = appsActive ? _subtle : _text;
+        _placeholder.Text = Loc.T(appsActive ? "Apps" : "Files");
+    }
+
+    void SetPage(bool files)
+    {
+        if (_filesPage == files && (!files || _filesLoaded)) return;
+        bool needLoad = files && !_filesLoaded;
+        _filesPage = files;
+        if (needLoad) _scanning = true;  // 压住清空搜索词触发的 ApplyFilter，等桌面扫描完成再一次性分段
+        _search.Text = "";
+        _placeholder.Visibility = Visibility.Visible;
+        _selected = -1;
+        _hovered = -1;
+        SyncTabs();
+        if (needLoad) LoadDesktopFiles();
+        else { _scanning = false; ApplyFilter(); }
+    }
+
+    /// <summary>切到「文件」页时后台只读扫一次桌面；不碰用户文件的移动、重命名或删除。</summary>
+    async void LoadDesktopFiles()
+    {
+        var token = _cancel.Token;
+        _filesLoaded = true;
+        _scanning = true;
+        _message.Text = Loc.T("Loading…");
+        _message.Visibility = Visibility.Visible;
+        try
+        {
+            _desktopFiles = await Task.Run(() => DesktopFiles.Scan(LaunchpadModel.IconSize, token), token);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) { Log.Error(ex, "Scanning Desktop files"); }
+        if (token.IsCancellationRequested || _closing || !_filesPage) return;
+        _scanning = false;
+        ApplyFilter();
+    }
+
     void ApplyPrefsToFields(bool suggestions, List<AppCategory> order, IEnumerable<string> usageKeys)
     {
         _showSuggestions = suggestions;
@@ -424,7 +546,7 @@ internal sealed class LaunchpadWindow : Window
     // 上次 Rebuild 时的列表构建指纹：复用重开时若搜索为空、全部分类收起、条目引用与显示偏好都没变，
     // 直接保留现有磁贴视觉树（不再 _list.Items.Clear() 整棵销毁重建），把重开耗时压到只剩抓屏 + Show。
     string? _builtQuery, _builtPrefsSig, _prefsSig;
-    bool _builtExpandedAny, _lastOpenReusedList;
+    bool _builtExpandedAny, _builtFilesPage, _lastOpenReusedList;
     List<LaunchpadEntry>? _builtEntries;
 
     bool TryReuseBuiltList(List<LaunchpadEntry> next)
@@ -434,6 +556,7 @@ internal sealed class LaunchpadWindow : Window
                   && string.IsNullOrEmpty(_builtQuery)
                   && !_builtExpandedAny
                   && string.Equals(_builtPrefsSig, _prefsSig, StringComparison.Ordinal)
+                  && _builtFilesPage == _filesPage
                   && prev.Count == next.Count;
         if (ok)
         {
@@ -492,7 +615,7 @@ internal sealed class LaunchpadWindow : Window
                                || !_usageRank.Keys.SequenceEqual(loaded.Keys);
                 ApplyPrefsToFields(loaded.Suggestions, loaded.Order, loaded.Keys);
                 // 仅在还没输入搜索/键盘选中时重排，避免用户已操作时被列表刷新打断
-                if (changed && !_closing && IsVisible && _search.Text.Length == 0 && _selected < 0)
+                if (changed && !_filesPage && !_closing && IsVisible && _search.Text.Length == 0 && _selected < 0)
                     ApplyFilter(preserveScroll: true);
             });
         }
@@ -529,12 +652,24 @@ internal sealed class LaunchpadWindow : Window
         return true;
     }
 
+    /// <summary>启动台当前是不是停在「文件」页（F3 用来做文件页开关）。</summary>
+    public static bool IsShowingFiles => _open?._filesPage == true;
+
+    /// <summary>把已经打开的启动台切到「文件」页。</summary>
+    public static void ShowFilesPage()
+    {
+        if (_open is not { } existing) return;
+        existing.Activate();
+        existing.SetPage(true);
+    }
+
     /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个；优先复用隐藏缓存的实例。</summary>
-    public static LaunchpadWindow Open()
+    public static LaunchpadWindow Open(bool filesPage = false)
     {
         if (_open is { } existing)
         {
             existing.Activate();
+            if (filesPage) existing.SetPage(true);
             return existing;
         }
         if (_reuse is { } cached)
@@ -545,7 +680,7 @@ internal sealed class LaunchpadWindow : Window
             if (!Standalone && dark == cached._dark && sameDisplay)
             {
                 _open = cached;
-                cached.Reopen();
+                cached.Reopen(filesPage);
                 return cached;
             }
             cached.CloseForReal();
@@ -558,7 +693,7 @@ internal sealed class LaunchpadWindow : Window
             if (ReferenceEquals(_reuse, window)) _reuse = null;
             SetOpenNotified(false);
         };
-        window.Start();
+        window.Start(filesPage);
         return window;
     }
 
@@ -724,6 +859,8 @@ internal sealed class LaunchpadWindow : Window
         if (ReferenceEquals(_reuse, this)) _reuse = null;
         PopMenu.CloseAllOpen();
         _menu = null;
+        foreach (var s in _newMenuSessions) s.Dispose();
+        _newMenuSessions.Clear();
         try { _cancel.Cancel(); } catch (ObjectDisposedException) { }
         _cancel.Dispose();
         _list.Items.Clear();
@@ -755,7 +892,7 @@ internal sealed class LaunchpadWindow : Window
     }
 
     /// <summary>复用隐藏中的窗口：不重建 HWND/视觉树，重置搜索、选中与展开态后走原来的 Start 流程。</summary>
-    void Reopen()
+    void Reopen(bool filesPage = false)
     {
         _reuseTimer?.Stop();
         _forceClose = false;
@@ -768,9 +905,14 @@ internal sealed class LaunchpadWindow : Window
         _scanning = true; // 清空上次搜索词时先压住 OnSearchChanged 的 ApplyFilter，由 Start 统一分段
         _dialogOpen = false;
         _search.Text = "";
+        // 每次重新打开默认回「应用」页；下次切「文件」页时重扫桌面，看到最新的文件。
+        _filesPage = false;
+        _filesLoaded = false;
+        _desktopFiles = [];
+        SyncTabs();
         ApplyCachedPrefs();
         _prefsTask = RefreshUiPrefsAsync();
-        Start();
+        Start(filesPage);
     }
 
     void HideAndCache()
@@ -842,10 +984,26 @@ internal sealed class LaunchpadWindow : Window
     // ───────────────────────── 扫描与加载 ─────────────────────────
 
     /// <summary>开始菜单只在后台线程读：一百多条快捷方式加上图标，放 UI 线程会白屏好几秒。</summary>
-    async void Start()
+    async void Start(bool filesPage = false)
     {
         var token = _cancel.Token;
         _lastOpenReusedList = false;
+
+        // F3 直接开「文件」页：跳过应用列表预热，先把面板弹出来（Loading…），桌面文件扫完一次画好。
+        if (filesPage)
+        {
+            _filesPage = true;
+            _filesLoaded = false;
+            _desktopFiles = [];
+            _scanning = true;
+            SyncTabs();
+            await _prefsTask;
+            if (token.IsCancellationRequested || _closing) return;
+            ShowLaunchpad();
+            LoadDesktopFiles();
+            _ = LoadAppsBehindFilesAsync(token);
+            return;
+        }
 
         // 45s 内存清理只断开非首屏图标的内存引用，磁盘 PNG 仍在；显示前并行读回，首帧就摆满。
         async Task RestoreCachedIcons(IReadOnlyList<LaunchpadEntry> entries)
@@ -916,6 +1074,37 @@ internal sealed class LaunchpadWindow : Window
         LoadIcons(token);
         var scannedOnce = _all;
         _ = Task.Run(() => LaunchpadModel.SaveCache(scannedOnce), CancellationToken.None);
+    }
+
+    /// <summary>F3 直接开文件页时，后台把应用列表也准备好；切回「应用」页不用再等扫描。</summary>
+    async Task LoadAppsBehindFilesAsync(CancellationToken token)
+    {
+        try
+        {
+            var warm = LaunchpadModel.LoadWarm();
+            if (warm is not { Count: > 0 }) warm = LaunchpadModel.LoadCached();
+            if (warm is { Count: > 0 })
+            {
+                await Task.Run(() => LaunchpadModel.FillCachedIcons(warm, token), token);
+                if (token.IsCancellationRequested || _closing) return;
+                _all = warm;
+                if (!_filesPage) { ApplyFilter(preserveScroll: true); LoadIcons(token); }
+                _ = RefreshFromScanAsync(token);
+                return;
+            }
+            var scanned = await Task.Run(() =>
+            {
+                var s = LaunchpadModel.Scan(token);
+                LaunchpadModel.Classify(s);
+                return s;
+            }, token);
+            if (token.IsCancellationRequested || _closing) return;
+            _all = scanned;
+            if (!_filesPage) { ApplyFilter(preserveScroll: true); LoadIcons(token); }
+            _ = Task.Run(() => LaunchpadModel.SaveCache(scanned), CancellationToken.None);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Error(ex, "Loading apps in the background of the Files page"); }
     }
 
     /// <summary>抓屏 → 投影窗 → 面板窗，然后钉回置顶带最上面。</summary>
@@ -1116,11 +1305,22 @@ internal sealed class LaunchpadWindow : Window
     {
         var query = _search.Text.Trim();
         _sections.Clear();
+        var source = _filesPage ? _desktopFiles : _all;
 
         if (query.Length > 0)
         {
-            var hits = _all.Where(entry => entry.Matches(query)).ToList();
+            var hits = source.Where(entry => entry.Matches(query)).ToList();
             _sections.Add(new Section(null, Loc.T("Results"), hits) { Expanded = true });
+        }
+        else if (_filesPage)
+        {
+            // 桌面文件：按文件类型分段（顺序固定），段内按名称排序；整段展开，连续滚动查看。
+            foreach (var kind in DesktopFiles.KindOrder)
+            {
+                var entries = source.Where(e => e.FileKind == kind).ToList();
+                if (entries.Count == 0) continue;
+                _sections.Add(new Section(null, DesktopFiles.DisplayName(kind), entries) { Expanded = true });
+            }
         }
         else
         {
@@ -1146,7 +1346,7 @@ internal sealed class LaunchpadWindow : Window
         }
 
         // 展开的分类已经没有应用了（卸载 / 改了分类）：从展开集合里清掉；搜索时不动，清空搜索后仍保持
-        if (query.Length == 0)
+        if (query.Length == 0 && !_filesPage)
         {
             int removed = _expandedCategories.RemoveWhere(c => !_sections.Any(s => s.Category == c));
             if (removed > 0 && keepAt is not null && _sections.All(s => s.Category != keepAt.Category)) keepAt = null;
@@ -1159,7 +1359,8 @@ internal sealed class LaunchpadWindow : Window
         _builtQuery = query;
         _builtExpandedAny = _expandedCategories.Count > 0;
         _builtPrefsSig = _prefsSig;
-        _builtEntries = _all.ToList();
+        _builtFilesPage = _filesPage;
+        _builtEntries = source.ToList();
     }
 
     /// <summary>重建列表时要钉住的那一段（见 <see cref="Rebuild"/>）。</summary>
@@ -1434,6 +1635,24 @@ internal sealed class LaunchpadWindow : Window
     /// </summary>
     void ShowMenu(LaunchpadEntry entry)
     {
+        if (entry.IsDesktopFile)
+        {
+            var fileMenu = new PopMenu();
+            fileMenu.Add(Loc.T("Open"), () => Launch(entry));
+            fileMenu.Add(Loc.T("Show in File Explorer"), () =>
+            {
+                LaunchpadModel.Reveal(entry);
+                Close();
+            });
+            fileMenu.AddSeparator();
+            AddNewSubmenu(fileMenu);
+            fileMenu.AddSeparator();
+            fileMenu.Add(Loc.T("Delete"), () => DeleteDesktopFile(entry));
+            _menu = fileMenu;
+            fileMenu.Closed += AfterMenuClosed;
+            if (GetCursorPos(out var wp)) fileMenu.Show(wp.X, wp.Y);
+            return;
+        }
         var menu = new PopMenu();
         menu.Add(Loc.T("Open"), () => Launch(entry));
         AddCategoryMenu(menu, entry);
@@ -1505,6 +1724,103 @@ internal sealed class LaunchpadWindow : Window
         _menu = menu;
         menu.Closed += AfterMenuClosed;
         if (GetCursorPos(out var p)) menu.Show(p.X, p.Y);
+    }
+
+    /// <summary>「文件」页空白处右键：只给一个系统同款的「新建」子菜单。</summary>
+    void ShowFilesBackgroundMenu()
+    {
+        if (!_filesPage) return;
+        var menu = new PopMenu();
+        if (!AddNewSubmenu(menu)) return;
+        _menu = menu;
+        menu.Closed += AfterMenuClosed;
+        if (GetCursorPos(out var wp)) menu.Show(wp.X, wp.Y);
+    }
+
+    /// <summary>
+    /// 把系统桌面右键「新建」子菜单搬进 PopMenu（文案/顺序/创建行为都来自 Shell）；
+    /// 失败时只记日志（比如受限环境拿不到 Shell 菜单），不让右键动作崩掉。
+    /// </summary>
+    bool AddNewSubmenu(PopMenu parent)
+    {
+        foreach (var old in _newMenuSessions) old.Dispose();
+        _newMenuSessions.Clear();
+        var session = ShellNewMenu.TryCreate(_hwnd, out string error);
+        if (session is null)
+        {
+            Log.Info($"Launchpad: Shell New menu unavailable: {error}");
+            return false;
+        }
+        _newMenuSessions.Add(session);
+        var sub = parent.AddSubmenu(session.CommandText);
+        FillShellMenu(sub, session, session.Items);
+        return true;
+    }
+
+    void FillShellMenu(PopMenu menu, ShellNewMenu session, List<ShellNewMenu.Node> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.IsSeparator) { menu.AddSeparator(); continue; }
+            string label = ShellNewMenu.DisplayLabel(node.Text);
+            if (string.IsNullOrWhiteSpace(label)) continue;
+            if (node.IsSubmenu)
+            {
+                var child = menu.AddSubmenu(label);
+                FillShellMenu(child, session, node.Children);
+            }
+            else if (node.Offset != uint.MaxValue)
+            {
+                uint offset = node.Offset;
+                menu.Add(label, () =>
+                {
+                    session.Invoke(offset);
+                    RefreshDesktopFilesSoon();
+                });
+            }
+        }
+    }
+
+    /// <summary>删除桌面文件/文件夹：移到回收站（可恢复），然后立刻从列表里移除并静默重扫。</summary>
+    void DeleteDesktopFile(LaunchpadEntry entry)
+    {
+        if (!entry.IsDesktopFile) return;
+        string path = entry.Shortcut;
+        if (!DesktopFiles.Delete(path)) return;
+        _desktopFiles.RemoveAll(e => string.Equals(e.Shortcut, path, StringComparison.OrdinalIgnoreCase));
+        _selected = -1;
+        _hovered = -1;
+        ApplyFilter(preserveScroll: true);
+        RefreshDesktopFilesSoon();
+    }
+
+    /// <summary>系统「新建」是异步落盘的（快捷方式向导/Office 模板更慢），稍等再静默重扫桌面。</summary>
+    void RefreshDesktopFilesSoon()
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(550),
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!_closing && _filesPage && IsVisible) RefreshDesktopFiles();
+        };
+        timer.Start();
+    }
+
+    async void RefreshDesktopFiles()
+    {
+        var token = _cancel.Token;
+        try
+        {
+            var files = await Task.Run(() => DesktopFiles.Scan(LaunchpadModel.IconSize, token), token);
+            if (token.IsCancellationRequested || _closing || !_filesPage) return;
+            _desktopFiles = files;
+            ApplyFilter(preserveScroll: true);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Error(ex, "Refreshing Desktop files"); }
     }
 
     /// <summary>「分类 ▸」：自动（规则 + 系统值）或手动指定一类。</summary>
@@ -1648,6 +1964,11 @@ internal sealed class LaunchpadWindow : Window
                 break;
             case Key.Enter:
                 if (SelectedEntry is { } chosen) Launch(chosen);
+                break;
+            case Key.Delete:
+                // Delete 键删除选中的桌面文件（移到回收站）。
+                if (!_filesPage || SelectedEntry is not { IsDesktopFile: true } doomed) return;
+                DeleteDesktopFile(doomed);
                 break;
             default:
                 return; // 其余按键（包括退格）留给搜索框

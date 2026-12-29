@@ -185,8 +185,10 @@ internal sealed class MusicIslandWindow : Window
 
         _glass = new GlassPlateVisual { Width = StageWidth, Height = StageHeight, IsHitTestVisible = false };
         _tint = new TintFader(level => _glass.SetTint(level));
+        var islandGovernor = new TintGovernor();
         _material = new GlassMaterial("Island glass",
-            (r, g, b) => _tint.MoveTo(GlassStyle.TintLevel(GlassStyle.BackdropLuma(r, g, b))), OnMaterialChanged, GlassMarginPx);
+            (r, g, b) => _tint.MoveTo(islandGovernor.Step(GlassStyle.BackdropLuma(r, g, b), Environment.TickCount64)),
+            OnMaterialChanged, GlassMarginPx);
         _hitArea = new ShapeRectangle { Fill = Frozen(Color.FromArgb(2, 0, 0, 0)) };
         _contentLayer = new Canvas { Width = StageWidth, Height = StageHeight, RenderTransform = _contentShift };
         _stage = new Canvas { Width = StageWidth, Height = StageHeight, ClipToBounds = false };
@@ -1614,7 +1616,7 @@ internal sealed class MusicIslandWindow : Window
         double _radius;
         bool _themeSet;
         bool _dark;
-        int _tint;
+        double _tint;
         // 背后静止后盖在系统模糊上的液态玻璃副本（见 GlassMaterial）；透明度为 0 时什么都不画。
         BitmapSource? _material;
         Rect _materialRect;
@@ -1641,10 +1643,10 @@ internal sealed class MusicIslandWindow : Window
             InvalidateVisual();
         }
 
-        /// <summary>墨水层的自适应档位（<see cref="GlassStyle.TintLevel"/>）：底座越亮，深色墨水越厚 / 浅色墨水越薄。</summary>
-        public void SetTint(int tint)
+        /// <summary>墨水层的自适应档位（<see cref="GlassStyle.TintLevel"/>，过场时是缓动小数）：底座越亮，深色墨水越厚 / 浅色墨水越薄。</summary>
+        public void SetTint(double tint)
         {
-            if (tint == _tint) return;
+            if (Math.Abs(tint - _tint) < 1e-4) return;
             _tint = tint;
             InvalidateVisual();
         }
@@ -1673,6 +1675,7 @@ internal sealed class MusicIslandWindow : Window
             if (_material is { } material && _materialOpacity > 0 && _materialRect.Width > 0 && _materialRect.Height > 0)
             {
                 // 轮廓用同一条 squircle：副本自己的轮廓是圆弧，只在角部差亚像素，裁掉就严丝合缝。
+                // 副本由 BackdropSample 的逐窗口 WGC 合成（WGC 不可用时退回 PrintWindow 逐窗口合成）。
                 dc.PushClip(Squircle.Create(_plate, _radius));
                 dc.PushOpacity(_materialOpacity);
                 dc.DrawImage(material, _materialRect);

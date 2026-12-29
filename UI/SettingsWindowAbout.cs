@@ -21,7 +21,7 @@ internal sealed partial class SettingsWindow
     bool _busyUpdate;
     bool _downloading;
 
-    UIElement AboutSection() => Section(Loc.T("About"),
+    FrameworkElement AboutSection() => Section(Loc.T("About"),
         BuildVersionRow(),
         BuildUpdateRow(),
         BuildToggleRow(Loc.T("Check for updates automatically"),
@@ -118,7 +118,7 @@ internal sealed partial class SettingsWindow
             catch (Exception ex) { Log.Error(ex, "Copying version information"); }
         };
 
-        var grid = new Grid { MinHeight = 64, Margin = new Thickness(16, 0, 16, 0) };
+        var grid = new Grid { MinHeight = 66, Margin = new Thickness(20, 0, 20, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(left);
@@ -171,13 +171,13 @@ internal sealed partial class SettingsWindow
             Height = 32,
             Padding = new Thickness(10, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(16, 0, 0, 0),
+            Margin = new Thickness(20, 0, 0, 0),
             Child = _updateLabel,
         };
         AutomationProperties.SetName(_updateButton, _updateLabel.Text);
         _updateButton.Click += async (_, _) => await OnUpdateButtonAsync();
 
-        var grid = new Grid { MinHeight = 64, Margin = new Thickness(16, 0, 16, 0) };
+        var grid = new Grid { MinHeight = 66, Margin = new Thickness(20, 0, 20, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(left);
@@ -190,8 +190,8 @@ internal sealed partial class SettingsWindow
             FontSize = 12,
             Foreground = _subtle,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 17,
-            Margin = new Thickness(16, 0, 16, 10),
+            LineHeight = 18,
+            Margin = new Thickness(20, 0, 20, 12),
             Visibility = Visibility.Collapsed,
         };
         Typo.Crisp(_updateNotes);

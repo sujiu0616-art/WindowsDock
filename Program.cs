@@ -72,6 +72,8 @@ internal sealed class App : Application
         var config = DockConfig.LoadOrCreate();
         Theme.SetMode(config.Settings.Theme);
         Loc.Init(config.Settings.Language);
+        UI.GlassStyle.Configure(config.Settings.DockGlassTransparency, config.Settings.DockRimStrength, config.Settings.DockRimGradient);
+        UI.TintFader.PeriodMs = config.Settings.GlassTransitionMs;
         // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉。后台对账，不阻塞首帧窗口。
         AutoStart.ReconcileAsync(config.Settings.StartWithWindows);
 

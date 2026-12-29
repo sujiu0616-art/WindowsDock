@@ -47,21 +47,14 @@ internal static class IconArt
         /// <summary>纵向渐变的下端颜色；null 表示纯色底板。</summary>
         public Color? GradientBottom { get; init; }
 
-        /// <summary>是否画白色玻璃板的细描边与内沿高光。</summary>
-        public bool WhiteRim { get; init; }
-
-        /// <summary>
-        /// 是否画深色 / 彩色底板的细描边。<see cref="WhiteRim"/> 是给白板勾边的"比白底暗一圈"，
-        /// 这条反过来是"比底板亮一圈"的 key line：底板一深，近黑的 Dock 板上只剩图形漂着。
-        /// 几何与白板的描边完全同一条（同线宽、同内缩、同一套沿周长的明暗），只换灰度区间。
-        /// </summary>
-        public bool KeyLine { get; init; }
+        /// <summary>是否叠一层轻微的上下明暗光泽（深色/彩色底板用，白板自带纵向渐变）。</summary>
+        public bool Gloss { get; init; }
     }
 
     /// <summary>
     /// 深色底板：给白色 / 浅色图形图标（如 Dolby Vision）兜底，参考 Apple 的 System Dark 思路做纵向渐变
-    /// （顶部略亮 #2F3036 → 底部略暗 #18191D），和白色底板的 White→#ECECEC 成对；放在近黑玻璃 Dock 上
-    /// 仍靠 KeyLine 高光与纵向明暗分层，不会和板子糊成一块。
+    /// （顶部略亮 #2F3036 → 底部略暗 #18191D），和白色底板的纵向渐变成对；放在近黑玻璃 Dock 上
+    /// 靠纵向明暗分层，外沿再勾一圈亮色反差描边（<see cref="RimStroke.ContrastInk"/>）。
     /// </summary>
     static readonly Color DarkPlateTop = Color.FromRgb(0x2F, 0x30, 0x36);
     static readonly Color DarkPlateBottom = Color.FromRgb(0x18, 0x19, 0x1D);
@@ -73,39 +66,33 @@ internal static class IconArt
     /// HIG 不规定图标白底的具体色号，只建议纯色或渐变；这里取现行白色系的主流配方，
     /// 让白板在深色 Dock 上也有 Apple 那种从亮到柔和的层次，而不是一块发硬的 #FFFFFF。
     /// </summary>
-    static readonly Color WhitePlateTop = Colors.White;
-    static readonly Color WhitePlateBottom = Color.FromRgb(0xEC, 0xEC, 0xEC);
+    // 2026-12-30：白底板保留降一档的浅冷灰 #F2F3F6 → #E1E3E9（白背景/白窗口上仍有明度差），
+    // 再配一圈反差描边：浅底板用深墨细线、深色/彩底用近白细线（见 RimStroke.ContrastInk），薄而收敛不发脏。
+    static readonly Color WhitePlateTop = Color.FromRgb(0xF2, 0xF3, 0xF6);
+    static readonly Color WhitePlateBottom = Color.FromRgb(0xE1, 0xE3, 0xE9);
 
     static Brush WhitePlateBrush() => new LinearGradientBrush(WhitePlateTop, WhitePlateBottom, 90);
-
-    // 描边逻辑按 Apple Liquid Glass 图标的路子：边缘是玻璃高光 + 底板自身的明暗，不是给每个图标
-    // 另画一圈跟主题反色的“贴纸线”。同一套实测标尺（左上最亮、左下最暗）归一化到 0..1 后：
-    //   白底/浅色板（同 Apple Music 白图标的实测）：外沿是一圈中性灰细线 + 内沿白倒角；
-    //   深色/彩色/fill 板：外沿是一圈半透明白色玻璃高光（像光擦过玻璃边），不叠黑色暗影线。
-    // 标尺、线宽比例与环形渐变画法都在 Core/RimStroke 里，玻璃板/灵动岛的描边也共用它（2026-12-19 统一）。
 
     /// <summary>底板上图标默认占的边长比例。</summary>
     const double PlateContent = 0.70;
 
     static PlateSpec White(double content = PlateContent) =>
-        new(WhitePlateTop, content) { GradientBottom = WhitePlateBottom, WhiteRim = true };
+        new(WhitePlateTop, content) { GradientBottom = WhitePlateBottom };
     static PlateSpec Dark(double content = PlateContent) =>
-        new(DarkPlateTop, content) { GradientBottom = DarkPlateBottom, KeyLine = true };
+        new(DarkPlateTop, content) { GradientBottom = DarkPlateBottom, Gloss = true };
 
     /// <param name="hint">图标来源（exe 路径或自定义文件路径）。全站默认已经是统一白板，不再按来源查名单；
     /// 参数保留是为了调用方不必改签名。</param>
     /// <param name="style">
     /// 逐项覆盖，可带留白比例：<c>white</c> / <c>dark</c>（别名 <c>black</c>）/ <c>fill</c> / <c>raw</c> /
     /// <c>#RRGGBB</c>，后面可以跟 <c>:0.72</c> 这种内容比例，例如 <c>dark:0.7</c>、<c>#1A1A1D:1.1</c>。
-    /// 有底板的样式（white / dark / 自定义色）和 <c>fill</c> 都带一圈细描边；只有 <c>raw</c> 不带 ——
-    /// 它保留图标自己的透明背景，沿着裁切框画线等于给一团透明描了个方框。
+    /// 有底板/填充的图标都带与底板反差的细描边；<c>raw</c> 保留图标原有的透明背景不带描边。
     /// </param>
-    /// <param name="dark">描边用深色还是浅色那一套；null = 跟随当前系统主题（<see cref="Theme.IsDark"/>）。</param>
+    /// <param name="dark">保留签名兼容（描边反差色由底板自身亮度决定，不跟主题走）；null = 跟随当前系统主题。</param>
     public static ImageSource? Squircle(ImageSource? icon, int size = 0, string? hint = null, string? style = null, bool? dark = null)
     {
         if (icon is null) return null;
         if (size <= 0) size = ShellItems.IconPixels;
-        bool isDark = dark ?? Theme.IsDark;
         try
         {
             // 逐项指定优先：style 非空就用它，否则按 hint 查默认名单。
@@ -114,15 +101,15 @@ internal static class IconArt
             if (s.Length > 0 && s != "auto")
             {
                 var (kind, content) = SplitStyle(s);
-                if (kind == "white") return AsPlate(icon, size, White(content), isDark);
-                if (kind is "dark" or "black") return AsPlate(icon, size, Dark(content), isDark);
-                if (kind == "fill") return AsFilled(icon, size, isDark);
+                if (kind == "white") return AsPlate(icon, size, White(content));
+                if (kind is "dark" or "black") return AsPlate(icon, size, Dark(content));
+                if (kind == "fill") return AsFilled(icon, size);
                 if (kind == "raw") return AsRaw(icon, size);
-                if (kind.StartsWith('#') && TryParseColor(kind, out var custom)) return AsPlate(icon, size, new(custom, content) { KeyLine = true }, isDark);
+                if (kind.StartsWith('#') && TryParseColor(kind, out var custom)) return AsPlate(icon, size, new(custom, content) { Gloss = true });
             }
             // Global default for applications: one unified white squircle. Per-app overrides above
             // (fill / raw / dark / custom colour) still win when the user chooses them explicitly.
-            return AsPlate(icon, size, White(), isDark);
+            return AsPlate(icon, size, White());
         }
         catch (Exception ex)
         {
@@ -184,7 +171,7 @@ internal static class IconArt
     ///
     /// <c>spec.Content</c> 大于 1 时图标比画布还大，多出来的部分被圆角裁掉。
     /// </summary>
-    static ImageSource AsPlate(ImageSource icon, int size, PlateSpec spec, bool dark)
+    static ImageSource AsPlate(ImageSource icon, int size, PlateSpec spec)
     {
         // 浅色底板上的「主题自适应白色 glyph」统一改成深色墨色：始终是白底深图（用户 2026-12-28）。
         if (Luminance(spec.Background) >= 0.65 && RecolorLightGlyph(icon) is { } readable) icon = readable;
@@ -202,12 +189,9 @@ internal static class IconArt
             double scale = Math.Min(content / icon.Width, content / icon.Height);
             double w = icon.Width * scale, h = icon.Height * scale;
             dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
-            if (spec.WhiteRim) DrawWhitePlateRim(dc, new Rect(0, 0, size, size), dark);
-            else if (spec.KeyLine)
-            {
-                DrawPlateGloss(dc, size);
-                DrawKeyLine(dc, new Rect(0, 0, size, size), dark);
-            }
+            if (spec.Gloss) DrawPlateGloss(dc, size);
+            var rimPlate = PlateRimColor(spec);
+            DrawContrastRim(dc, new Rect(0, 0, size, size), rimPlate, RimStroke.LightPlate(rimPlate));
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -217,6 +201,43 @@ internal static class IconArt
     }
 
     static double Luminance(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+
+    /// <summary>底板的代表色（上下渐变取中值 / 填充色），用来决定相对图标自身的描边反差色。</summary>
+    static Color PlateRimColor(PlateSpec spec)
+    {
+        if (spec.GradientBottom is not { } bottom) return spec.Background;
+        return Color.FromRgb(
+            (byte)((spec.Background.R + bottom.R) / 2),
+            (byte)((spec.Background.G + bottom.G) / 2),
+            (byte)((spec.Background.B + bottom.B) / 2));
+    }
+
+    /// <summary>
+    /// 图标外沿反差描边（2026-12-30 用户："把图标的描边加回来，描边颜色是相对图标来说的反差色，同时不违和"）：
+    /// 按图标底色/填充色的 WCAG 相对亮度选反差更大的一侧（见 RimStroke.LightPlate）——亮的图标底色用深墨线 +
+    /// 内沿半透明高光倒角，暗/饱和彩底用近白线；色彩沿周长实测曲线起伏、整体半透明，有反差又不生硬。
+    /// </summary>
+    static void DrawContrastRim(DrawingContext dc, Rect plate, Color plateColor, bool lightPlate)
+    {
+        double side = Math.Min(plate.Width, plate.Height);
+        double rim = RimStroke.RimWidth(side);
+        if (lightPlate)
+        {
+            double bevel = RimStroke.BevelWidth(side);
+            double hi = rim + bevel / 2;
+            var hiRect = new Rect(plate.X + hi, plate.Y + hi,
+                Math.Max(0, plate.Width - hi * 2), Math.Max(0, plate.Height - hi * 2));
+            var bevelPen = new Pen(new SolidColorBrush(Color.FromArgb(RimStroke.LightPlateBevelAlpha, 0xFF, 0xFF, 0xFF)), bevel);
+            dc.DrawGeometry(null, bevelPen, IconShape(hiRect, Math.Max(0, side - rim - bevel)));
+        }
+        double half = rim / 2;
+        var rimRect = new Rect(plate.X + half, plate.Y + half,
+            Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
+        // 和玻璃板同一种合并平头折线画法：半透明墨用逐段圆头线会在接头处叠两层 alpha，
+        // 直边叠成一条明显深线、四角反倒看不出（用户："横竖描边更浅/四角像没有"）。
+        RimStroke.StrokeGradientRing(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim,
+            angle => RimStroke.ContrastInk(angle, plateColor), tolerance: 0.05, maxStep: 0.75);
+    }
 
     /// <summary>
     /// Windows 11 打包应用（MSIX）里有一类**单色 glyph** 图标会跟随系统主题：深色模式返回白色图形、
@@ -289,46 +310,6 @@ internal static class IconArt
     }
 
     /// <summary>
-    /// 深色 / 彩色底板的细描边：一圈半透明玻璃高光。没有内沿高光带：白板那圈靠里的提亮是在描摹
-    /// Apple Music 白图标玻璃倒角，深色板上没有对应的实测依据，不臆造。深浅模式都用白色高光，
-    /// 只有强度不同（深色模式更亮，浅色模式更弱）。
-    /// </summary>
-    static void DrawKeyLine(DrawingContext dc, Rect plate, bool dark)
-    {
-        double side = Math.Min(plate.Width, plate.Height);
-        double rim = RimStroke.RimWidth(side);
-        double half = rim / 2;
-        var rimRect = new Rect(plate.X + half, plate.Y + half,
-            Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
-        RimStroke.StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => RimStroke.KeyLineInk(angle, dark));
-    }
-
-    /// <summary>
-    /// 白色玻璃板的两层边缘：靠里一圈半透明白做内沿高光（顶部本来就是纯白，看不出来；
-    /// 侧面和底部会把浅灰底提亮成 Apple Music 图标那种玻璃倒角），最外沿再压一圈
-    /// 极细的环形渐变描边。线宽按画布边长走，128px 预览和 76px Dock 解码尺寸下都是约 1px 的成品观感。
-    /// 外描边浅色模式用实测的中性灰，深色模式换更亮的冷灰（见 <see cref="RimStroke.WhiteShade"/>）。
-    /// </summary>
-    static void DrawWhitePlateRim(DrawingContext dc, Rect plate, bool dark)
-    {
-        double side = Math.Min(plate.Width, plate.Height);
-        double rim = RimStroke.RimWidth(side);
-        double bevel = RimStroke.BevelWidth(side);
-
-        // 先画靠里的高光带，占据 [rim, rim + bevel]；再用外沿描边盖住 [0, rim]。
-        double hi = rim + bevel / 2;
-        var hiRect = new Rect(plate.X + hi, plate.Y + hi,
-            Math.Max(0, plate.Width - hi * 2), Math.Max(0, plate.Height - hi * 2));
-        var bevelPen = new Pen(new SolidColorBrush(Color.FromArgb(RimStroke.WhiteBevelAlpha, 0xFF, 0xFF, 0xFF)), bevel);
-        dc.DrawGeometry(null, bevelPen, IconShape(hiRect, Math.Max(0, side - rim - bevel)));
-
-        double half = rim / 2;
-        var rimRect = new Rect(plate.X + half, plate.Y + half,
-            Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
-        RimStroke.StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => RimStroke.WhiteShade(angle, dark));
-    }
-
-    /// <summary>
     /// 方形图标：吸自己的边缘色填满画布，再叠原图标，最后裁圆角。
     ///
     /// 关键在 **bleed**：填色矩形和图标都比画布大 4%，超出部分由圆角裁掉。
@@ -336,7 +317,7 @@ internal static class IconArt
     /// 和底下的填色叠出一条淡淡的缝 —— 看着就是"没有浑然一体"。
     /// 放大 4% 之后，裁切边界落在图标的实心区域里，边缘就是纯粹的同一种颜色。
     /// </summary>
-    static ImageSource AsFilled(ImageSource icon, int size, bool dark)
+    static ImageSource AsFilled(ImageSource icon, int size)
     {
         const double Bleed = 0.04;          // 单边溢出比例
         double over = size * Bleed;
@@ -354,9 +335,9 @@ internal static class IconArt
             double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
             double w = icon.Width * scale, h = icon.Height * scale;
             dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
-            // 满幅的彩色板也要描边：否则全站只有白底的图标有轮廓（用户要求所有图标统一）。
             DrawPlateGloss(dc, size);
-            DrawKeyLine(dc, new Rect(0, 0, size, size), dark);
+            if (plate is not null)
+                DrawContrastRim(dc, new Rect(0, 0, size, size), plate.Value, RimStroke.LightPlate(plate.Value));
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -454,17 +435,15 @@ internal static class IconArt
         catch { return null; }
     }
 
-    static readonly BitmapSource?[] _launchpad = new BitmapSource?[2];
+    static BitmapSource? _launchpad;
 
     /// <summary>
     /// 启动台的图标：macOS 的 Launchpad 是一块浅银灰的圆角方块，里面 3×3 个更亮的圆角小格。
-    /// 描边跟主题走（<paramref name="dark"/>，null = 跟随系统）。
+    /// 和普通白底图标一样带深色反差描边（<see cref="RimStroke.ContrastInk"/>）；<paramref name="dark"/> 保留签名兼容。
     /// </summary>
     public static BitmapSource Launchpad(bool? dark = null)
     {
-        bool isDark = dark ?? Theme.IsDark;
-        int slot = isDark ? 1 : 0;
-        if (_launchpad[slot] is { } cached) return cached;
+        if (_launchpad is { } cached) return cached;
         const int size = 176;
             // 和其他图标同样大小（原来越过 0.07，用户要求统一）。
             // 区分度改由 3×3 格子的留白体现，外形尺寸和 app 图标一致。
@@ -494,12 +473,13 @@ internal static class IconArt
                             global::WindowsDock.Core.Squircle.Create(rr, cell * 0.3));
                     }
                 }
-                DrawWhitePlateRim(dc, new Rect(pad, pad, side, side), isDark);
+                var padPlate = PlateRimColor(White());
+                DrawContrastRim(dc, new Rect(pad, pad, side, side), padPlate, RimStroke.LightPlate(padPlate));
                 dc.Pop();
             }
             var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(visual);
             bitmap.Freeze();
-            return _launchpad[slot] = bitmap;
+            return _launchpad = bitmap;
     }
 }

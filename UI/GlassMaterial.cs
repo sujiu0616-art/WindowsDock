@@ -133,6 +133,10 @@ internal sealed class GlassMaterial
         _probe.Dispose();
         // 停用后从静态表摘除：否则音乐岛重建等情况下旧实例连同计时器、回调、探测缓冲被永久钉住。
         lock (All) All.Remove(this);
+        bool anyActive;
+        lock (All) anyActive = All.Any(m => m._active);
+        // 所有玻璃都藏了：停掉逐窗口 WGC 会话，别让背后的视频窗口一直往我们这儿送帧。
+        if (!anyActive) BackdropSample.ReleaseLiveCaptures();
         _changed();
     }
 
@@ -241,11 +245,15 @@ internal sealed class GlassMaterial
         double score = double.NaN;
         if (_raw is not null && _bytes == bytes && _region.Equals(region))
             score = LiquidGlass.ChangeScore(_raw, raw, w, h, default, ReadOnlySpan<RECT>.Empty);
+        // 背后亮度直接量这次抓到的 raw（WGC/缓存桌面合成后的真实背后内容，已不含自家玻璃）：
+        // 窗口一动就能跟着换极性，不用等静止回到探测才更新（旧 RingMean 还会被自家阴影压暗）。
+        var localPlate = new RECT(_plate.Left - region.Left, _plate.Top - region.Top,
+            _plate.Right - region.Left, _plate.Bottom - region.Top);
+        var mean = LiquidGlass.PlateMean(raw, w, h, localPlate);
+        if (mean.R + mean.G + mean.B > 0) _onMean(mean.R, mean.G, mean.B);
         Return(_raw); Return(_soft); Return(_rim);
         _raw = raw; _soft = soft; _rim = rim;
         _region = region; _bytes = bytes;
-        var mean = LiquidGlass.Mean(_raw!, w, h, new RECT(_plate.Left - region.Left, _plate.Top - region.Top, _plate.Right - region.Left, _plate.Bottom - region.Top));
-        _onMean(mean.R, mean.G, mean.B);
         if (_firstCopy)
         {
             _firstCopy = false;
@@ -278,16 +286,18 @@ internal sealed class GlassMaterial
         {
             double score = 0;
             bool ok = false;
-            try { (score, ok) = _probe.Compare(region, plate, masks, resync); }
+            (double R, double G, double B) ring = default;
+            try { (score, ok, ring) = _probe.Compare(region, plate, masks, resync); }
             catch (Exception ex) { Log.Error(ex, $"{_name}: probing the backdrop"); }
-            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(gen, score, ok));
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(gen, score, ok, ring));
         });
     }
 
-    void Probed(int gen, double score, bool ok)
+    void Probed(int gen, double score, bool ok, (double R, double G, double B) ring)
     {
         _busy = false;
         if (gen != _generation || !_active) { Schedule(); return; }
+        // 亮度读数已改从 Captured 的 raw 直接取（见上），探测只负责判断背后动没动。
         if (ok && LiquidGlass.IsMoving(score))
         {
             _moving = true;
@@ -411,11 +421,11 @@ internal sealed class GlassMaterial
         public void Reset() { BufferCache.Return(_last); BufferCache.Return(_now); _last = _now = null; _region = default; }
         public void Dispose() => Reset();
 
-        /// <summary>截一张和上一张比，返回（变化量, 是否截成功）；<paramref name="resync"/> 为 true（或区域换了）只记基线、返回 0。</summary>
-        public (double Score, bool Ok) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
+        /// <summary>截一张和上一张比，返回（变化量, 是否截成功, 板外一圈平均色）；<paramref name="resync"/> 为 true（或区域换了）只记基线、返回 0。</summary>
+        public (double Score, bool Ok, (double R, double G, double B) Ring) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
         {
             int bytes = region.Width * region.Height * 4;
-            if (bytes <= 0) { Reset(); return (0, false); }
+            if (bytes <= 0) { Reset(); return (0, false, default); }
             bool fresh = resync || _last is null || !_region.Equals(region) || _last.Length < bytes;
             _region = region;
             if (_now is null || _now.Length < bytes)
@@ -430,15 +440,14 @@ internal sealed class GlassMaterial
                 _last = BufferCache.Rent(bytes);
                 fresh = true;
             }
-            if (!BackdropSample.CapturePixels(region, false, _now)) return (0, false);
+            if (!BackdropSample.CapturePixels(region, false, _now)) return (0, false, default);
+            var local = new RECT(plate.Left - region.Left, plate.Top - region.Top, plate.Right - region.Left, plate.Bottom - region.Top);
+            var ring = LiquidGlass.RingMean(_now, region.Width, region.Height, local);
             double score = 0;
             if (!fresh)
-            {
-                var local = new RECT(plate.Left - region.Left, plate.Top - region.Top, plate.Right - region.Left, plate.Bottom - region.Top);
                 score = LiquidGlass.ChangeScore(_last!, _now, region.Width, region.Height, local, masks);
-            }
             (_last, _now) = (_now, _last);
-            return (score, true);
+            return (score, true, ring);
         }
     }
 }

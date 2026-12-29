@@ -13,19 +13,17 @@ namespace WindowsDock.UI;
 /// 墨水层（五层玻璃画在一个分层窗口里）叠在副本上面。这一层只管"多厚"：
 /// 墨水层的不透明度直接按"背后有多亮"自适应（<see cref="TintLevel"/>）——
 /// Apple Liquid Glass 的 Regular 变体就是这样：模糊、亮度、tint 量随背后内容连续调整，色相不翻转。
-///  - 深色：背后越亮墨水越厚（Dock 28% → 86%，岛 36% → 88%）。深色壁纸上就是用户定稿的近黑；
-///    压在白窗口上时墨水加厚，板始终是近黑，白窗口只透上来一层柔光。起始档比 12-18 的 68%/71% 薄很多
-///    （用户："再透一点""更清透一点""还是偏糊偏灰""深色模式的着色也浅一点"）——亮内容能从玻璃里透出来。
-///  - 浅色：背后越亮墨水也越厚（Dock 30% → 50%，岛 50% → 52%），都是清透的近白冷调玻璃。
-///    12-19 用户一路要求"更清透""不要这么灰知道吗""学学apple"：Dock 从冷灰 #828B98 提亮到近白 #DCE1E9
-///    （墨水量 55% → 30%），岛从 68%/80% 降到 50%/52%（#F5F7FA），文档/壁纸的亮色透得出来、不再被灰底压住；
-///    轮廓靠模糊、折射带、描边和柔和阴影立住（浅色投影峰值只有 5.5%，宽而淡）。
+///  - Dock（无文字面，2026-12-30 用户定案）：**墨水极性按背后亮度自适应，与系统主题解耦**。
+///    暗底用浅冷墨提亮（+42 级）、亮底按 Apple Clear 规则加 35% 暗层压暗，
+///    白板图标在任何背景色下都立得住；中间亮度通过极性平滑过 0（墨水近乎透明，图标与背景本身已有反差）。
+///  - 灵动岛（文字面）：仍按系统主题走，深色近黑保住白字对比、浅色近白保住深字对比；
+///    同样只画半透明墨水 + 描边 + 阴影，不再叠不透明截屏副本。
 ///
 /// 平涂没有玻璃质感（用户 2026-12-18："这还有玻璃的质感吗"），所以墨水层叠层：纵向体渐变（上亮下暗）、
 /// 顶部淡出的白色高光、底部内阴影。
 ///  - Dock 板描边（2026-12-29 用户："只要上下描边，左右不要，并且上下描边左右渐变（两端淡出、中间亮）"）：
 ///    只画上下两条水平发丝线，收在圆角直边内、左右与圆角都不描；每条沿板宽按中心对称包络渐变，两端淡出到 0。
-///  - 音乐岛仍用**和图标同一套环形标尺/画法**（<see cref="Core.RimStroke"/>，2026-12-19 用户要求统一）：
+///  - 音乐岛仍用 <see cref="Core.RimStroke"/> 的实测环形标尺与画法（图标描边已移除，玻璃留用）：
 ///    沿 squircle 周长连续渐变（左上最亮、左下最暗），玻璃用半透明白 key line（深色 7%–44%、浅色 0%–40%）。
 /// 所有 brush/pen 按主题 × 自适应档位冻结缓存，每档只建一次。
 /// </summary>
@@ -43,12 +41,12 @@ internal static class GlassStyle
     /// <summary>自适应档位数：0 = 背后很暗（近黑壁纸），<see cref="TintSteps"/> = 背后是纯白。</summary>
     public const int TintSteps = 12;
 
-    // 墨水层（体渐变）的不透明度：档位 0 → 档位 TintSteps。深浅两套都是背后越亮越厚，但厚法不同：
-    // 深色是为了保住近黑与可读性，浅色是为了和白窗口拉得开。
-    const double DockDarkAlpha = 0.28, DockDarkMaxAlpha = 0.86;
-    const double IslandDarkAlpha = 0.36, IslandDarkMaxAlpha = 0.88;
-    const double DockLightAlpha = 0.30, DockLightMaxAlpha = 0.50;
+    // 灵动岛（文字面）的墨水随背后亮度加厚；Dock 不走这两组，按背后亮度自适应极性（见下）。
+    const double IslandDarkAlpha = 0.36, IslandDarkMaxAlpha = 0.78;
     const double IslandLightAlpha = 0.50, IslandLightMaxAlpha = 0.52;
+
+    // Dock 自适应极性：暗底提亮最多 +42 级，亮底用 35% 暗层（ClearDarkVeil），极性在 luma 128±21 内平滑过 0。
+    const double AdaptiveDarkLift = 42, AdaptiveTransition = 42;
 
     /// <summary>
     /// 背后的亮度（0–1，见 <see cref="BackdropLuma"/>）→ 自适应档位。档位 0 对应背后 ≤ 36（近黑壁纸），
@@ -60,35 +58,85 @@ internal static class GlassStyle
     /// <summary>截屏采到的背后平均色（0–255）的加权亮度（0–1）。模糊底座不改平均亮度，这就是墨水底下的亮度。</summary>
     public static double BackdropLuma(double r, double g, double b) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
 
-    /// <summary>某块玻璃在某个自适应档位下的体渐变不透明度。</summary>
-    public static byte BodyAlpha(bool dark, bool island, int tint = 0)
+    /// <summary>从 tint 档反推背后亮度（<see cref="TintLevel"/> 的逆，0–255）；tint 可以是小数（缓动过渡）。</summary>
+    static double BackdropFromTint(double tint) =>
+        (0.14 + Math.Clamp(tint, 0, TintSteps) / TintSteps * 0.72) * 255.0;
+
+    /// <summary>Dock 极性：+1 = 背后亮用深墨压暗，−1 = 背后暗用浅墨提亮，中间亮度连续过 0。</summary>
+    static double DockPolarity(double tint) =>
+        Math.Clamp((BackdropFromTint(tint) - 128.0) / AdaptiveTransition, -1, 1);
+
+    static readonly Color DockLightInk = Rgb(0xE2, 0xE7, 0xEF);
+    static readonly Color DockDarkInk = Rgb(0x12, 0x13, 0x1A);
+
+    /// <summary>Dock 墨色：在 OKLab 里从暗底浅冷墨平滑混到亮底深冷墨（0=浅墨，1=深墨）。</summary>
+    static Color AdaptiveDockInk(double blend) =>
+        blend <= 0 ? DockLightInk : blend >= 1 ? DockDarkInk : PerceptualColor.Mix(DockLightInk, DockDarkInk, blend);
+
+    // 设置页可调（2026-12-30 用户："干脆直接把这个写进设置 用户能自己调节 / 同样可调节的影响观感的设置"）：
+    // 中段透明度与 Dock 上下描边亮度；改动后清掉冻结画刷缓存，下一次绘制用新值。
+    static double _dockMidAlphaFactor = 0.50;
+    static double _dockRimScale = 1.0;
+    static double _dockRimGradient = 1.0;
+
+    /// <summary>应用中段透明度（0–100，越大越透）、Dock 上下描边强度（0–200%）与渐变程度（0–100）。</summary>
+    public static void Configure(double midTransparencyPercent, double rimStrengthPercent, double rimGradientPercent = 100)
     {
-        double t = Math.Clamp(tint, 0, TintSteps) / (double)TintSteps;
-        var (from, to) = (dark, island) switch
-        {
-            (true, false) => (DockDarkAlpha, DockDarkMaxAlpha),
-            (true, true) => (IslandDarkAlpha, IslandDarkMaxAlpha),
-            (false, false) => (DockLightAlpha, DockLightMaxAlpha),
-            _ => (IslandLightAlpha, IslandLightMaxAlpha),
-        };
+        double mf = 1.0 - Math.Clamp(midTransparencyPercent, 0, 100) / 100.0;
+        double rs = Math.Clamp(rimStrengthPercent, 0, 200) / 100.0;
+        double rg = Math.Clamp(rimGradientPercent, 0, 100) / 100.0;
+        if (Math.Abs(mf - _dockMidAlphaFactor) < 1e-6 && Math.Abs(rs - _dockRimScale) < 1e-6
+            && Math.Abs(rg - _dockRimGradient) < 1e-6) return;
+        _dockMidAlphaFactor = mf;
+        _dockRimScale = rs;
+        _dockRimGradient = rg;
+        Array.Clear(DockDarkSets, 0, DockDarkSets.Length);
+        Array.Clear(DockLightSets, 0, DockLightSets.Length);
+        Array.Clear(DockEdgeRims, 0, DockEdgeRims.Length);
+    }
+
+    /// <summary>亮底暗层峰值：按 Apple Liquid Glass Clear 变体官方规则（底层明亮时组件下方加 35% 不透明度的暗层）。</summary>
+    const double ClearDarkVeil = 0.35;
+    /// <summary>
+    /// 极性过零时的中性 veil 下限（6% 冷灰）：旧版 alpha 到中间亮度会归零，玻璃在过渡中点瞬间"消失"再出现，
+    /// 看起来像闪断；保留一层很薄的冷灰让板始终存在，颜色在 OKLab 里从浅墨连续混到深墨（2026-12-30）。
+    /// </summary>
+    const double NeutralVeil = 0.06;
+
+    /// <summary>
+    /// Dock 墨水 alpha：亮底按官方 Clear 规则加 35% 暗层（随极性渐入）；暗底用浅墨把板提亮到背后 +42 级。
+    /// 过零保留 <see cref="NeutralVeil"/> 下限，两侧在 0 处连续。
+    /// </summary>
+    static byte AdaptiveDockAlpha(double tint)
+    {
+        double backdrop = BackdropFromTint(tint);
+        double polarity = DockPolarity(tint);
+        if (polarity >= 0)
+            return (byte)Math.Round(255 * (NeutralVeil + (ClearDarkVeil - NeutralVeil) * polarity));
+        double inkLuma = BackdropLuma(0xE2, 0xE7, 0xEF) * 255.0;   // BackdropLuma 是 0–1，这里要 0–255
+        double denom = Math.Max(1.0, Math.Abs(inkLuma - backdrop));
+        double endpoint = Math.Clamp(AdaptiveDarkLift / denom, 0, 0.72);
+        return (byte)Math.Round(255 * (NeutralVeil + (endpoint - NeutralVeil) * -polarity));
+    }
+
+    /// <summary>某块玻璃在某个自适应档位下的体渐变不透明度（tint 可为小数，配合缓动曲线）。</summary>
+    public static byte BodyAlpha(bool dark, bool island, double tint = 0)
+    {
+        if (!island) return AdaptiveDockAlpha(tint);   // Dock 与系统主题解耦，只看背后亮度
+        double t = Math.Clamp(tint, 0, TintSteps) / TintSteps;
+        var (from, to) = dark ? (IslandDarkAlpha, IslandDarkMaxAlpha) : (IslandLightAlpha, IslandLightMaxAlpha);
         return (byte)Math.Round((from + (to - from) * t) * 255);
     }
 
-    // Base fills (the mid tone of each body gradient; also what the single-colour callers/tests look at).
-    // Dark Dock: near-black glass #12131A at 28% — composite luminance ~5 over pure black, ~23 over the user's
-    // near-black wallpaper (luma 24), ~189 over pure white; only ~2 luma above the island on dark backdrops, so
-    // the two read as one material. Over a white window the ink thickens (86%) and the plate stays at ~53.
-    // Light Dock (2026-12-19 “浅色模式不要这么灰知道吗 / 学学apple”): clear near-white glass #DCE1E9 at 30% — a
-    // cool white tint that lifts bright backdrops instead of greying them (~67 over black, ~84 over that wallpaper,
-    // ~246 over pure white); the outline comes from the rim, refraction band and soft shadow, not from grey ink.
-    public static Color DockSurface(bool dark, int tint = 0) =>
-        WithAlpha(DockMid(dark), BodyAlpha(dark, island: false, tint));
+    /// <summary>Dock 的中间色调：与系统主题无关，暗底浅冷墨、亮底深冷墨；过零在 OKLab 里连续混色。</summary>
+    public static Color DockSurface(bool dark, double tint = 0) =>
+        WithAlpha(AdaptiveDockInk((DockPolarity(tint) + 1) / 2), AdaptiveDockAlpha(tint));
 
     // The island carries text, so in the dark it keeps the near-black ink of Apple's Dynamic Island and
     // in the light a cool grey capsule that keeps dark text legible.
     // Worst-case primary-text contrast over any flat backdrop: light: ink (#101114) on 50% #F5F7FA over black ≈
     // 4.55:1; dark: white on 94% ink over white ≈ 17:1.
-    public static Color IslandSurface(bool dark, int tint = 0) =>
+    public static Color IslandSurface(bool dark, double tint = 0) =>
         WithAlpha(IslandMid(dark), BodyAlpha(dark, island: true, tint));
 
     // 应用面板（对齐 macOS Spotlight 的 Apps 视图）是一块悬浮的圆角玻璃：底下是打开前抓的那一块屏幕的
@@ -102,11 +150,10 @@ internal static class GlassStyle
         ? Color.FromArgb(0xCC, 0x26, 0x27, 0x2C)
         : Color.FromArgb(0xD6, 0xF3, 0xF4, 0xF6);
 
-    // 玻璃描边（2026-12-19 起）和 Dock 图标共用 Core/RimStroke 的同一套实测环形标尺与画法，Dock 和灵动岛、深浅两套
-    // 都只按主题取色（不再各配一组）。但取色和图标的两套不同：图标的灰环是给不透明白板勾边的（208–237），
-    // 放在透明玻璃上是一条实心亮线、看不出渐变；图标的弱 key line 在玻璃上又太淡。玻璃是半透明/深色底，
-    // 所以统一用**更强对比的半透明白 key line**：左上最亮 → 左下几乎隐没（用户 2026-12-19 看了截图："观感是实线
-    // 没任何渐变的感觉"）。RimInk 按周长角度取色（0°=右，90°=下，180°=左，270°=上）；DockRim / IslandRim 取最亮处（左上）。
+    // 玻璃描边沿用 Core/RimStroke 的实测环形标尺与画法（图标描边已移除），Dock 与灵动岛、深浅两套都只按主题取色。
+    // 玻璃是半透明/深色底，统一用**更强对比的半透明白 key line**：左上最亮 → 左下几乎隐没（用户 2026-12-19 看了
+    // 截图："观感是实线没任何渐变的感觉"）。RimInk 按周长角度取色（0°=右，90°=下，180°=左，270°=上）；
+    // DockRim / IslandRim 取最亮处（左上）。
     public const byte GlassKeyDarkLo = 0x12, GlassKeyDarkHi = 0x70;   // 7% → 44% 白（深色玻璃）
     public const byte GlassKeyLightLo = 0x00, GlassKeyLightHi = 0x66; // 0% → 40% 白（浅色玻璃）
 
@@ -123,32 +170,60 @@ internal static class GlassStyle
     // （Dock 板厚 49 DIU → 0.70 DIU ≈ 1px @150%）；只有这一圈，不再叠加内沿白倒角带（那是一条均匀亮带，会把渐变吃掉）。
     const double GlassRimRatio = 0.006, GlassRimMin = 0.70;
 
+    /// <summary>Dock 上下描边的峰值亮度：比环形 key line 更浅一档（用户 2026-12-30："把玻璃板上下描边的渐变浅一点"）。</summary>
+    internal const byte DockEdgePeakDark = 0x48, DockEdgePeakLight = 0x40;
+
     /// <summary>
     /// Dock 上下描边的水平渐变 alpha（t=0 最左、0.5 中间、1 最右）：两端淡出到 0、中间最亮。
-    /// 沿用玻璃 key line 的峰值亮度（深色 44%、浅色 40% 白），对称包络 sin(πt)^1.35 收得比线性更柔。
+    /// 对称包络 sin(πt)^1.35 收得比线性更柔，峰值单独压浅，不影响音乐岛的环形描边。
     /// </summary>
     internal static byte DockEdgeAlpha(bool dark, double t)
     {
         double x = Math.Clamp(t, 0, 1);
         double envelope = Math.Pow(Math.Sin(Math.PI * x), 1.35);
-        byte peak = dark ? GlassKeyDarkHi : GlassKeyLightHi;
-        return (byte)Math.Round(peak * envelope);
+        // 渐变程度：0 = 通长等亮（两端保持峰值），1 = 两端完全淡出、中间最亮（默认）。
+        double shaped = 1.0 - _dockRimGradient + _dockRimGradient * envelope;
+        double peak = (dark ? DockEdgePeakDark : DockEdgePeakLight) * _dockRimScale;
+        return (byte)Math.Round(Math.Clamp(peak * shaped, 0, 255));
     }
 
-    static readonly Brush?[] DockEdgeRims = new Brush?[2];
+    static readonly Brush?[] DockEdgeRims = new Brush?[TintBuckets];
 
-    static Brush DockEdgeBrush(bool dark)
+    /// <summary>
+    /// Dock 上下渐变描边的墨色：跟 Dock 墨水的自适应极性走（不是系统主题！）—— 背后暗时 Dock 板被浅墨压成
+    /// 偏暗玻璃，用白线反差；背后亮时板被 35% 暗层压成偏亮玻璃，用深冷墨线反差。
+    /// 2026-12-30 用户："拓展坞上下边的渐变描边呢？"——12-30 墨水改成按背后亮度自适应后，描边仍按主题取白线，
+    /// 在浅色主题 + 暗背景（或深色主题 + 亮背景）下正好融进板里看不见。
+    /// </summary>
+    static readonly Color DockEdgeLightInk = Rgb(0xFF, 0xFF, 0xFF);
+    static readonly Color DockEdgeDarkInk = Rgb(0x10, 0x12, 0x18);
+
+    internal static Color DockEdgeInk(double tint)
     {
-        int idx = dark ? 1 : 0;
-        if (DockEdgeRims[idx] is { } cached) return cached;
+        double blend = (DockPolarity(tint) + 1) / 2;
+        return blend <= 0 ? DockEdgeLightInk : blend >= 1 ? DockEdgeDarkInk
+            : PerceptualColor.Mix(DockEdgeLightInk, DockEdgeDarkInk, blend);
+    }
+
+    static Brush DockEdgeBrush(double tint)
+    {
+        int bucket = TintBucket(tint);
+        if (DockEdgeRims[bucket] is { } cached) return cached;
+        double level = BucketTint(bucket);
+        double polarity = DockPolarity(level);
+        bool dark = polarity < 0;
+        // 描边颜色在 OKLab 里从白连续混到深墨，同时按 |polarity| 淡出收窄；过零不会突然换色或留下硬边。
+        double fade = Math.Abs(polarity);
+        var ink = DockEdgeInk(level);
         var stops = new GradientStopCollection();
         for (int i = 0; i <= 16; i++)
         {
             double t = i / 16.0;
-            stops.Add(new GradientStop(Color.FromArgb(DockEdgeAlpha(dark, t), 0xFF, 0xFF, 0xFF), t));
+            byte a = (byte)Math.Round(DockEdgeAlpha(dark, t) * fade);
+            stops.Add(new GradientStop(Color.FromArgb(a, ink.R, ink.G, ink.B), t));
         }
         // 相对笔刷坐标（0..1），随板宽自动铺满，不用每帧按板宽重建。
-        return DockEdgeRims[idx] = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(1, 0)));
+        return DockEdgeRims[bucket] = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(1, 0)));
     }
 
     public static Color DockRim(bool dark) => RimInk(dark, 225);
@@ -158,17 +233,18 @@ internal static class GlassStyle
     /// <summary>
     /// One glass face: <see cref="Top"/>/<see cref="Bottom"/> are the vertical body gradient;
     /// <see cref="Sheen"/> (white, top) and <see cref="Shade"/> (black, bottom) are overlays that fall off toward
-    /// the middle; the rim comes from <see cref="RimInk"/> (shared with the icons).
+    /// the middle; the rim comes from <see cref="RimInk"/>.
     /// </summary>
     internal readonly record struct GlassFace(
         Color Top, Color Bottom, Color Sheen, Color Shade);
 
     static Color Rgb(int r, int g, int b) => Color.FromRgb((byte)r, (byte)g, (byte)b);
 
+    static Color Offset(Color c, int dr, int dg, int db) => Rgb(c.R + dr, c.G + dg, c.B + db);
+
     static Color WithAlpha(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
 
     // Body colours (opaque; the alpha comes from BodyAlpha per tint level).
-    static Color DockMid(bool dark) => dark ? Rgb(0x12, 0x13, 0x1A) : Rgb(0xDC, 0xE1, 0xE9);
     static Color IslandMid(bool dark) => dark ? Rgb(0x0D, 0x0E, 0x12) : Rgb(0xF5, 0xF7, 0xFA);
 
     /// <summary>Dock plate layers at tint level 0.</summary>
@@ -181,7 +257,7 @@ internal static class GlassStyle
     /// One glass face at an adaptive tint level: the body gradient takes the level's alpha, the sheen and
     /// shade are fixed per theme.
     /// </summary>
-    internal static GlassFace Face(bool dark, bool island, int tint)
+    internal static GlassFace Face(bool dark, bool island, double tint)
     {
         byte alpha = BodyAlpha(dark, island, tint);
         if (island)
@@ -200,20 +276,19 @@ internal static class GlassStyle
                     Sheen: Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF),
                     Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00));
         }
-        // Dark Dock: near-black glass in the island's family: top catches a little light (#181A21), bottom
-        // sinks (#0B0C10); sheen kept close to the island's so the two feel unified.
-        // Light Dock: clear near-white glass, brighter top (#E8ECF2) falling to (#CFD5DF).
-        return dark
-            ? new(
-                Top: Color.FromArgb(alpha, 0x18, 0x1A, 0x21),
-                Bottom: Color.FromArgb(alpha, 0x0B, 0x0C, 0x10),
-                Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
-                Shade: Color.FromArgb(0x1C, 0x00, 0x00, 0x00))
-            : new(
-                Top: Color.FromArgb(alpha, 0xE8, 0xEC, 0xF2),
-                Bottom: Color.FromArgb(alpha, 0xCF, 0xD5, 0xDF),
-                Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
-                Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00));
+        // Dock：按背后亮度自适应极性，与系统主题无关；墨色/明暗偏移/光泽全部按 blend (0→1) 连续插值，
+        // 过零不再切换分支（旧版在这里硬切 deep/light，配 alpha 归零造成闪断感）。
+        double blend = (DockPolarity(tint) + 1) / 2;
+        var mid = AdaptiveDockInk(blend);
+        int topR = (int)Math.Round(8 + (6 - 8) * blend), topG = (int)Math.Round(8 + (7 - 8) * blend), topB = (int)Math.Round(8 + (7 - 8) * blend);
+        int botR = (int)Math.Round(-10 + (-7 + 10) * blend), botG = (int)Math.Round(-10 + (-8 + 10) * blend), botB = (int)Math.Round(-10 + (-8 + 10) * blend);
+        byte sheenA = (byte)Math.Round(0x18 + (0x14 - 0x18) * blend);
+        byte shadeA = (byte)Math.Round(0x0E + (0x18 - 0x0E) * blend);
+        return new(
+            Top: WithAlpha(Offset(mid, topR, topG, topB), alpha),
+            Bottom: WithAlpha(Offset(mid, botR, botG, botB), alpha),
+            Sheen: Color.FromArgb(sheenA, 0xFF, 0xFF, 0xFF),
+            Shade: Color.FromArgb(shadeA, 0x00, 0x00, 0x00));
     }
 
     /// <summary>
@@ -263,24 +338,33 @@ internal static class GlassStyle
         return set;
     }
 
-    static readonly GlassBrushSet?[] DockDarkSets = new GlassBrushSet?[TintSteps + 1];
-    static readonly GlassBrushSet?[] DockLightSets = new GlassBrushSet?[TintSteps + 1];
-    static readonly GlassBrushSet?[] IslandDarkSets = new GlassBrushSet?[TintSteps + 1];
-    static readonly GlassBrushSet?[] IslandLightSets = new GlassBrushSet?[TintSteps + 1];
+    // 0..TintSteps 每档再分 8 小格（共 97 桶）：缓动过场是连续值，按小格缓存冻结画刷，
+    // 既够顺（60fps 过场每帧约 0.4 档）又不会每帧新建画刷。
+    const int SubSteps = 8;
+    const int TintBuckets = TintSteps * SubSteps + 1;
+    static readonly GlassBrushSet?[] DockDarkSets = new GlassBrushSet?[TintBuckets];
+    static readonly GlassBrushSet?[] DockLightSets = new GlassBrushSet?[TintBuckets];
+    static readonly GlassBrushSet?[] IslandDarkSets = new GlassBrushSet?[TintBuckets];
+    static readonly GlassBrushSet?[] IslandLightSets = new GlassBrushSet?[TintBuckets];
 
-    static GlassBrushSet Set(bool dark, bool island, int tint)
+    static int TintBucket(double tint) => (int)Math.Round(Math.Clamp(tint, 0, TintSteps) * SubSteps);
+    static double BucketTint(int bucket) => bucket / (double)SubSteps;
+
+    static GlassBrushSet Set(bool dark, bool island, double tint)
     {
         var sets = island ? (dark ? IslandDarkSets : IslandLightSets) : (dark ? DockDarkSets : DockLightSets);
-        int level = Math.Clamp(tint, 0, TintSteps);
-        return sets[level] ??= new GlassBrushSet(Face(dark, island, level),
-            island ? IslandSurface(dark, level) : DockSurface(dark, level), dark, island);
+        int bucket = TintBucket(tint);
+        if (sets[bucket] is { } cached) return cached;
+        double level = BucketTint(bucket);
+        return sets[bucket] = new GlassBrushSet(Face(dark, island, level),
+            island ? IslandSurface(dark, level) : DockSurface(dark, level), dark, island, level);
     }
 
     /// <summary>
     /// Draw one glass surface (body gradient, sheen, bottom shade, inner bevel, outer rim) in the given
-    /// plate rectangle; <paramref name="tint"/> is the adaptive level (see <see cref="TintLevel"/>).
+    /// plate rectangle; <paramref name="tint"/> is the adaptive level (see <see cref="TintLevel"/>), fractional during ease.
     /// </summary>
-    public static void PaintGlass(DrawingContext dc, Rect plate, double radius, bool dark, bool island, bool rim = true, int tint = 0) =>
+    public static void PaintGlass(DrawingContext dc, Rect plate, double radius, bool dark, bool island, bool rim = true, double tint = 0) =>
         Set(dark, island, tint).Paint(dc, plate, radius, rim);
 
     static Brush Frozen(Brush brush) { brush.Freeze(); return brush; }
@@ -301,15 +385,37 @@ internal static class GlassStyle
     {
         readonly Brush _body, _sheen, _shade;
         readonly bool _dark, _island;
+        readonly double _tint;
 
-        public GlassBrushSet(GlassFace face, Color baseMid, bool dark, bool island)
+        public GlassBrushSet(GlassFace face, Color baseMid, bool dark, bool island, double tint)
         {
             _dark = dark;
             _island = island;
-            var stops = new GradientStopCollection { new(face.Top, 0), new(baseMid, 0.5), new(face.Bottom, 1) };
+            _tint = tint;
+            var stops = new GradientStopCollection();
+            if (island)
+            {
+                stops.Add(new GradientStop(face.Top, 0));
+                stops.Add(new GradientStop(baseMid, 0.5));
+                stops.Add(new GradientStop(face.Bottom, 1));
+                _sheen = FadeOut(face.Sheen, 0.46);
+                _shade = FadeIn(face.Shade, 0.52);
+            }
+            else
+            {
+                // 上下厚实、中间透（渐变 + 宽透带）：上下各 20% 从满档渐收到 52%，中间 60% 保持 52% 低 alpha；
+                // 颜色仍沿 Top → mid → Bottom 连续渐变。顶部高光收在 0.30 内、底部内阴影从 0.70 起，
+                // 中间一大段清透（2026-12-30 用户："把 dock 中间透明的比例调大" → 透带 48%→60%，中段 78%→52%）。
+                byte midAlpha = (byte)Math.Round(baseMid.A * _dockMidAlphaFactor);
+                stops.Add(new GradientStop(face.Top, 0));
+                stops.Add(new GradientStop(Color.FromArgb(midAlpha, face.Top.R, face.Top.G, face.Top.B), 0.20));
+                stops.Add(new GradientStop(Color.FromArgb(midAlpha, baseMid.R, baseMid.G, baseMid.B), 0.5));
+                stops.Add(new GradientStop(Color.FromArgb(midAlpha, face.Bottom.R, face.Bottom.G, face.Bottom.B), 0.80));
+                stops.Add(new GradientStop(face.Bottom, 1));
+                _sheen = FadeOut(face.Sheen, 0.30);
+                _shade = FadeIn(face.Shade, 0.70);
+            }
             _body = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(0, 1)));
-            _sheen = FadeOut(face.Sheen, 0.46);
-            _shade = FadeIn(face.Shade, 0.52);
         }
 
         public void Paint(DrawingContext dc, Rect plate, double radius, bool rim)
@@ -331,13 +437,13 @@ internal static class GlassStyle
                 double inset = Math.Clamp(radius, 0, plate.Width * 0.45);
                 double x0 = plate.X + inset, x1 = plate.Right - inset;
                 if (x1 <= x0) return;
-                var brush = DockEdgeBrush(_dark);
+                var brush = DockEdgeBrush(_tint);
                 dc.DrawRectangle(brush, null, new Rect(x0, plate.Y, x1 - x0, rimWidth));
                 dc.DrawRectangle(brush, null, new Rect(x0, plate.Bottom - rimWidth, x1 - x0, rimWidth));
                 return;
             }
 
-            // 音乐岛保留原环形渐变描边（和图标同一套 Core/RimStroke 算法，半透明白 key line）。
+            // 音乐岛保留原环形渐变描边（Core/RimStroke 实测标尺，半透明白 key line）。
             var rimRect = new Rect(plate.X + half, plate.Y + half,
                 Math.Max(0, plate.Width - rimWidth), Math.Max(0, plate.Height - rimWidth));
             RimStroke.StrokeGradientRing(dc, Squircle.Create(rimRect, Math.Max(0, radius - half)), rimRect, rimWidth,

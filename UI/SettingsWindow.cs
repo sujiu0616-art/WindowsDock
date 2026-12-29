@@ -14,8 +14,9 @@ using WindowsDock.Interop;
 namespace WindowsDock.UI;
 
 /// <summary>
-/// WindowsDock 设置窗口：单列分组列表（分组标题在容器外，白卡无描边，行间分隔线），
-/// 所有圆角统一走 <see cref="Squircle"/>。改动在 40ms 防抖后应用（滑块拖动中 Dock 实时预览）；关闭时先落盘未应用的变化。
+/// WindowsDock 设置窗口：侧栏分区导航 + 右侧单页卡片（macOS 系统设置式双栏），
+/// 三层底色拉开呼吸与层次，所有圆角统一走 <see cref="Squircle"/>。
+/// 改动在 40ms 防抖后应用（滑块拖动中 Dock 实时预览）；关闭时先落盘未应用的变化。
 /// </summary>
 internal sealed partial class SettingsWindow : Window
 {
@@ -29,12 +30,19 @@ internal sealed partial class SettingsWindow : Window
     readonly Brush _text, _subtle;
     readonly FontFamily _font = Typo.Ui;
     readonly DispatcherTimer _applyTimer;
+    readonly List<SquircleButton> _navButtons = new();
+    readonly List<TextBlock> _navLabels = new();
+    readonly List<FrameworkElement> _navSections = new();
+    StackPanel _contentHost = null!;
+    string? _currentSection;
+    TextBlock _pageTitle = null!;
     SquircleScrollViewer _scroll = null!;
     SquircleSurface _saveNoticeBox = null!;
     TextBlock _saveNotice = null!;
     SquircleCombo? _themeCombo, _languageCombo;
     static double _savedScrollOffset;
     static Rect? _savedBounds;
+    static string? _savedSection;
     static string? _pendingFocus;
     bool _loading = true;
     bool _pendingApply;
@@ -67,6 +75,7 @@ internal sealed partial class SettingsWindow : Window
         Closed += (_, _) =>
         {
             _savedScrollOffset = _scroll.VerticalOffset;
+            _savedSection = _currentSection;
             if (WindowState == WindowState.Normal) _savedBounds = RestorableBounds();
             // 正在下载更新时不取消：窗口关掉也让它下完并启动安装器；只是检查更新则取消。
             if (!_downloading) _updateCts?.Cancel();
@@ -79,9 +88,8 @@ internal sealed partial class SettingsWindow : Window
         Background = Brushes.Transparent;
         ShowInTaskbar = true;
         ResizeMode = ResizeMode.CanResize;
-        MinWidth = 640;
-        MinHeight = 480;
-        var workArea = SystemParameters.WorkArea;
+        MinWidth = 720;
+        MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         if (_savedBounds is Rect saved && saved.Width >= MinWidth && saved.Height >= MinHeight)
         {
@@ -96,25 +104,41 @@ internal sealed partial class SettingsWindow : Window
         }
         else
         {
-            Width = Math.Min(760, Math.Max(MinWidth, workArea.Width * 0.72));
-            Height = Math.Min(880, Math.Max(MinHeight, workArea.Height * 0.86));
+            // 初始尺寸与启动台一致（响应式按屏幕宽度插值，见 AppsPanelLayout），两者是同一套玻璃面板语言。
+            var display = NativeMethods.GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
+            var panelLayout = AppsPanelLayout.ForWorkArea(display.Work.Width / display.Scale,
+                display.Work.Height / display.Scale, display.Bounds.Width / display.Scale);
+            Width = Math.Max(MinWidth, panelLayout.Width);
+            Height = Math.Max(MinHeight, panelLayout.Height);
         }
         FontFamily = _font;
         Foreground = _text;
         Typo.Crisp(this);
         Resources.Add(typeof(ToolTip), BuildToolTipStyle());
 
+        _pageTitle = new TextBlock
+        {
+            FontFamily = _font,
+            FontSize = 26,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _theme.Text,
+            Margin = new Thickness(0, 0, 0, 20),
+        };
+        Typo.Crisp(_pageTitle);
+        // Stretch（不是 Center）：Center 会让 StackPanel 按每页内容各自的最宽行定宽，导致「外观」宽、「系统」窄。
+        // Stretch 下每个分区卡片都撑满滚动区可用宽度（上限 620），所有页宽度严格一致。
         var content = new StackPanel
         {
-            Margin = new Thickness(28, 8, 28, 28),
-            MaxWidth = 680,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(36, 32, 36, 44),
+            MaxWidth = 620,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
         };
+        content.Children.Add(_pageTitle);
 
         // ── 外观 ─────────────────────────────────────────────
         UIElement themeRow = BuildThemeRow();
-        Grid ratioRow = null!;
-        Grid iconRow = null!;
+        UIElement ratioRow = null!;
+        UIElement iconRow = null!;
         ratioRow = BuildSliderRow(Loc.T("Magnification ratio"), Loc.T("How much an icon grows under the pointer"), 100, 200,
             Math.Clamp(Math.Round(_settings.MagnificationRatio * 100), 100, 200), "%",
             v =>
@@ -133,17 +157,49 @@ internal sealed partial class SettingsWindow : Window
                 ScheduleApply();
             }, out _, out _);
 
-        Grid magnifyRow = BuildToggleRow(Loc.T("Magnify icons under the pointer"), null, _settings.Magnification, v =>
+        UIElement magnifyRow = BuildToggleRow(Loc.T("Magnify icons under the pointer"), null, _settings.Magnification, v =>
         {
             _settings.Magnification = v;
             SetRowEnabled(ratioRow, v);
         });
         SetRowEnabled(ratioRow, _settings.Magnification);
 
-        var appearance = Section(Loc.T("Appearance"), themeRow, iconRow, magnifyRow, ratioRow);
+        // 影响观感的可调项（2026-12-30 用户："把 dock 中间透明的比例调大 / 写进设置 用户能自己调节"）：
+        // 和上面的主题、图标尺寸一起放在外观页，滑块拖动 40ms 防抖后实时预览并落配置。
+        UIElement glassClearRow = BuildSliderRow(Loc.T("Dock glass center transparency"),
+            Loc.T("How transparent the middle band of the Dock glass is (the top and bottom edges stay denser)"),
+            0, 100, _settings.DockGlassTransparency, "%", v =>
+            {
+                _settings.DockGlassTransparency = Math.Round(v);
+                ScheduleApply();
+            }, out _, out _);
+        UIElement glassTransitionRow = BuildSliderRow(Loc.T("Glass tone transition"),
+            Loc.T("How long the Dock glass takes to follow a change in the brightness behind it (milliseconds)"),
+            300, 3000, _settings.GlassTransitionMs, "ms", v =>
+            {
+                _settings.GlassTransitionMs = Math.Round(v);
+                ScheduleApply();
+            }, out _, out _);
+        UIElement dockRimRow = BuildSliderRow(Loc.T("Dock edge rim brightness"),
+            Loc.T("Brightness of the two gradient rim lines at the top and bottom of the Dock glass"),
+            0, 200, _settings.DockRimStrength, "%", v =>
+            {
+                _settings.DockRimStrength = Math.Round(v);
+                ScheduleApply();
+            }, out _, out _);
+        UIElement dockRimGradientRow = BuildSliderRow(Loc.T("Dock edge rim gradient"),
+            Loc.T("How much the two rim lines fade from the middle toward both ends (0 = even line, 100 = ends fade out)"),
+            0, 100, _settings.DockRimGradient, "%", v =>
+            {
+                _settings.DockRimGradient = Math.Round(v);
+                ScheduleApply();
+            }, out _, out _);
+
+        var appearance = Section(Loc.T("Appearance"), themeRow, iconRow, magnifyRow, ratioRow,
+            glassClearRow, glassTransitionRow, dockRimRow, dockRimGradientRow);
 
         // ── 程序坞 ───────────────────────────────────────────
-        Grid residentRow = null!, revealRow = null!, edgeGapRow = null!;
+        UIElement residentRow = null!, revealRow = null!, edgeGapRow = null!;
         FrameworkElement exitStyleRow = null!;
         residentRow = BuildToggleRow(Loc.T("Keep resident when a window is maximized"),
             Loc.T("When Auto Hide is off: keep the Dock visible while windows are maximized and reserve its space. Turn off to keep it visible only on the desktop."),
@@ -237,39 +293,130 @@ internal sealed partial class SettingsWindow : Window
             BuildLanguageRow(),
             ActionRow(Loc.T("Add app to Launchpad"), _addApp));
 
-        content.Children.Add(appearance);
-        content.Children.Add(dockSection);
-        content.Children.Add(islandSection);
-        content.Children.Add(gameModeSection);
-        content.Children.Add(launchpadSection);
-        content.Children.Add(systemSection);
-        content.Children.Add(AboutSection());
+        _contentHost = content;
+        var pages = new (string Title, FrameworkElement Content)[]
+        {
+            (Loc.T("Appearance"), appearance),
+            (Loc.T("Dock"), dockSection),
+            (Loc.T("Music island"), islandSection),
+            (Loc.T("Launchpad"), launchpadSection),
+            (Loc.T("Gaming"), gameModeSection),
+            (Loc.T("System"), systemSection),
+            (Loc.T("About"), AboutSection()),
+        };
+
+        // 侧栏：选中项是一枚悬浮胶囊 + 左侧强调细条，未选中保持克制；每一页只有一张卡，留白给内容呼吸。
+        var nav = new StackPanel { Margin = new Thickness(12, 22, 12, 0) };
+        int initial = 0;
+        if (_savedSection is not null)
+        {
+            int idx = Array.FindIndex(pages, p => string.Equals(p.Title, _savedSection, StringComparison.Ordinal));
+            if (idx >= 0) initial = idx;
+        }
+        for (int i = 0; i < pages.Length; i++)
+        {
+            int index = i;
+            var marker = new SquircleSurface
+            {
+                Width = 3,
+                Height = 16,
+                Radius = 1.5,
+                Background = _theme.SectionMarker,
+                Visibility = Visibility.Hidden,
+                Margin = new Thickness(0, 0, 11, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var label = new TextBlock
+            {
+                Text = pages[i].Title,
+                FontFamily = _font,
+                FontSize = 13.5,
+                Foreground = _theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Typo.Crisp(label);
+            var cell = new Grid();
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cell.Children.Add(marker);
+            Grid.SetColumn(label, 1);
+            cell.Children.Add(label);
+            var button = new SquircleButton(_theme)
+            {
+                Height = 40,
+                Radius = 10,
+                Margin = new Thickness(0, 0, 0, 10),
+                Padding = new Thickness(13, 0, 12, 0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                NormalBackground = Brushes.Transparent,
+                HoverBackground = _theme.RowTint,
+                PressedBackground = _theme.RowHover,
+                FocusRingBrush = _theme.FocusRing,
+                Child = cell,
+            };
+            AutomationProperties.SetName(button, pages[i].Title);
+            button.Click += (_, _) => SelectSection(index);
+            _navButtons.Add(button);
+            _navLabels.Add(label);
+            _navSections.Add(pages[i].Content);
+            nav.Children.Add(button);
+        }
+        var navColumn = new Grid { Margin = new Thickness(0, 0, 0, 0) };
+        navColumn.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        navColumn.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(nav, 0);
+        navColumn.Children.Add(nav);
+        var brand = new TextBlock
+        {
+            Text = $"{AppInfo.Name}  ·  {AppInfo.Version}",
+            FontFamily = _font,
+            FontSize = 11,
+            Foreground = _theme.Muted,
+            Margin = new Thickness(24, 0, 12, 18),
+            Opacity = 0.85,
+        };
+        Typo.Crisp(brand);
+        Grid.SetRow(brand, 1);
+        navColumn.Children.Add(brand);
+        var navPanel = new SquircleSurface
+        {
+            Background = _theme.NavPanel,
+            Radius = 14,
+            Margin = new Thickness(12, 12, 0, 12),
+            Child = navColumn,
+        };
 
         var scroll = new SquircleScrollViewer(content, _theme);
         _scroll = scroll;
+        SelectSection(initial);
 
-        // 阴影不再挂在 frame 的 DropShadowEffect 上：Effect 会把整棵内容树栅格化，且 BlurRadius 30 + Depth 7
-        // 超过窗口四周 18 DIU 留白，被分层窗口矩形边界硬裁成直角暗边（圆角外出现直角阴影）。
-        // 改成 frame 下面单独一层同心 squircle 阴影：范围 13 DIU + 下偏 4 DIU 严格落在 18 DIU 留白内，沿圆角曲线渐隐。
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(navPanel, 0);
+        body.Children.Add(navPanel);
+        Grid.SetColumn(scroll, 1);
+        body.Children.Add(scroll);
+
         var frame = new SquircleSurface
         {
-            Background = _theme.Window,
-            BorderBrush = _theme.Border,
+            Background = _theme.Surface,
+            BorderBrush = _theme.Divider,
             BorderThickness = new Thickness(1),
             Radius = 18,
             Margin = new Thickness(SnapFrame.CardMargin),
         };
         _frame = frame;
         var layout = new Grid();
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(BuildTitleBar());
         var divider = new Border { Height = 1, Background = _theme.DividerFade };
         Grid.SetRow(divider, 1);
         layout.Children.Add(divider);
-        Grid.SetRow(scroll, 2);
-        layout.Children.Add(scroll);
+        Grid.SetRow(body, 2);
+        layout.Children.Add(body);
 
         // 保存失败提示：浮在滚动区底部，不随内容滚走，也不占布局高度。
         _saveNotice = new TextBlock
@@ -289,7 +436,7 @@ internal sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(1),
             Radius = 10,
             Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(28, 0, 28, 16),
+            Margin = new Thickness(36, 0, 36, 20),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             Visibility = Visibility.Collapsed,
@@ -488,27 +635,73 @@ internal sealed partial class SettingsWindow : Window
         return style;
     }
 
+    void SelectSection(int index)
+    {
+        if (index < 0 || index >= _navSections.Count) return;
+        var title = _navLabels[index].Text;
+        if (_currentSection == title) return;
+        _currentSection = title;
+        _pageTitle.Text = title;
+        for (int i = 0; i < _navButtons.Count; i++)
+        {
+            bool active = i == index;
+            var button = _navButtons[i];
+            var activeBrush = active ? _theme.Card : Brushes.Transparent;
+            button.NormalBackground = activeBrush;
+            button.Background = activeBrush;
+            _navLabels[i].Foreground = active ? _theme.Text : _theme.Muted;
+            _navLabels[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            if (button.Child is Grid cell && cell.Children.Count > 0 && cell.Children[0] is SquircleSurface marker)
+                marker.Visibility = active ? Visibility.Visible : Visibility.Hidden;
+        }
+        while (_contentHost.Children.Count > 1) _contentHost.Children.RemoveAt(_contentHost.Children.Count - 1);
+        _contentHost.Children.Add(_navSections[index]);
+        if (_scroll is not null) _scroll.VerticalOffset = 0;
+    }
+
     // ── 标题栏 / 窗口按钮 ─────────────────────────────────────
 
     UIElement BuildTitleBar()
     {
-        var bar = new Grid { Background = Brushes.Transparent, Height = 56 };
+        var bar = new Grid { Background = Brushes.Transparent, Height = 64 };
         bar.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState == MouseButtonState.Pressed) DragMove();
         };
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(24, 0, 0, 0),
+        };
+        var iconBox = new SquircleSurface
+        {
+            Width = 30,
+            Height = 30,
+            Radius = 9,
+            Background = _theme.Card,
+            Padding = new Thickness(5),
+            Margin = new Thickness(0, 0, 12, 0),
+            Child = new Image
+            {
+                Source = LoadAppIcon(),
+                Stretch = Stretch.Uniform,
+            },
+        };
+        brand.Children.Add(iconBox);
         var title = new TextBlock
         {
             Text = Loc.T("Settings"),
             FontFamily = _font,
-            FontSize = 20,
+            FontSize = 19,
             FontWeight = FontWeights.SemiBold,
             Foreground = _theme.Text,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(24, 0, 0, 0),
         };
         Typo.Crisp(title);
-        bar.Children.Add(title);
+        brand.Children.Add(title);
+        bar.Children.Add(brand);
         return bar;
     }
 
@@ -519,7 +712,7 @@ internal sealed partial class SettingsWindow : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 12, 10, 0),
+            Margin = new Thickness(0, 16, 14, 0),
         };
 
         var minGlyph = new TextBlock
@@ -579,18 +772,6 @@ internal sealed partial class SettingsWindow : Window
 
     FrameworkElement Section(string heading, params UIElement[] rows)
     {
-        var group = new StackPanel { Margin = new Thickness(0, 0, 0, 24) };
-        var head = new TextBlock
-        {
-            Text = heading,
-            FontFamily = _font,
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = _subtle,
-            Margin = new Thickness(4, 0, 0, 8),
-        };
-        Typo.Crisp(head);
-        group.Children.Add(head);
         var body = new StackPanel();
         for (int i = 0; i < rows.Length; i++)
         {
@@ -600,11 +781,30 @@ internal sealed partial class SettingsWindow : Window
                 body.Children.Add(new Border
                 {
                     Height = 1,
+                    Margin = new Thickness(20, 0, 20, 0),
                     Background = _theme.DividerFade,
                 });
             }
         }
-        group.Children.Add(new SquircleSurface { Background = _theme.Card, Radius = 14, Child = body });
+        var card = new SquircleSurface
+        {
+            Background = _theme.Card,
+            Radius = 16,
+            Padding = new Thickness(0, 8, 0, 8),
+            Child = body,
+        };
+        var group = new Grid();
+        group.Children.Add(card);
+        // 顶部内沿一道渐隐高光：收进圆角直边内，给白卡一点玻璃片的厚度，不做整圈线框。
+        group.Children.Add(new Border
+        {
+            Height = 1,
+            Margin = new Thickness(18, 0, 18, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Background = _theme.CardHighlight,
+            IsHitTestVisible = false,
+        });
+        AutomationProperties.SetName(group, heading);
         return group;
     }
 
@@ -612,6 +812,7 @@ internal sealed partial class SettingsWindow : Window
     {
         row.IsEnabled = enabled;
         row.Opacity = enabled ? 1 : 0.45;
+        if (row is SquircleSurface surface) surface.Background = Brushes.Transparent;
     }
 
     static StackPanel LabelStack(string title, string? description, FontFamily font, Brush text, Brush muted, double titleSize = 14)
@@ -622,6 +823,7 @@ internal sealed partial class SettingsWindow : Window
             Text = title,
             FontFamily = font,
             FontSize = titleSize,
+            FontWeight = FontWeights.SemiBold,
             Foreground = text,
             TextWrapping = TextWrapping.Wrap,
         };
@@ -636,8 +838,8 @@ internal sealed partial class SettingsWindow : Window
                 FontSize = 12,
                 Foreground = muted,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 0),
-                LineHeight = 17,
+                Margin = new Thickness(0, 3, 0, 0),
+                LineHeight = 18,
             };
             Typo.Crisp(desc);
             stack.Children.Add(desc);
@@ -645,21 +847,31 @@ internal sealed partial class SettingsWindow : Window
         return stack;
     }
 
-    static Grid ControlRow(StackPanel left, FrameworkElement control, double minHeight = 56)
+    FrameworkElement ControlRow(StackPanel left, FrameworkElement control, double minHeight = 66)
     {
-        var grid = new Grid { MinHeight = minHeight, Margin = new Thickness(16, 0, 16, 0) };
+        var grid = new Grid { MinHeight = minHeight };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         left.VerticalAlignment = VerticalAlignment.Center;
+        left.Margin = new Thickness(14, 0, 0, 0);
         grid.Children.Add(left);
         control.VerticalAlignment = VerticalAlignment.Center;
-        control.Margin = new Thickness(16, 0, 0, 0);
+        control.Margin = new Thickness(16, 0, 14, 0);
         Grid.SetColumn(control, 1);
         grid.Children.Add(control);
-        return grid;
+        var host = new SquircleSurface
+        {
+            Radius = 12,
+            Background = Brushes.Transparent,
+            Margin = new Thickness(6, 2, 6, 2),
+            Child = grid,
+        };
+        host.MouseEnter += (_, _) => { if (host.IsEnabled) host.Background = _theme.RowTint; };
+        host.MouseLeave += (_, _) => host.Background = Brushes.Transparent;
+        return host;
     }
 
-    Grid BuildToggleRow(string title, string? description, bool value, Action<bool> set)
+    FrameworkElement BuildToggleRow(string title, string? description, bool value, Action<bool> set)
     {
         var left = LabelStack(title, description, _font, _text, _subtle);
         var toggle = new SquircleToggle(_theme, value);
@@ -674,7 +886,7 @@ internal sealed partial class SettingsWindow : Window
         return ControlRow(left, toggle);
     }
 
-    Grid BuildSliderRow(string title, string? description, double min, double max, double value, string unit,
+    FrameworkElement BuildSliderRow(string title, string? description, double min, double max, double value, string unit,
         Action<double> onChanged, out SquircleSlider slider, out TextBox input)
     {
         var left = LabelStack(title, description, _font, _text, _subtle);
@@ -731,9 +943,9 @@ internal sealed partial class SettingsWindow : Window
         valueInner.Children.Add(unitLabel);
         var valueBox = new SquircleSurface
         {
-            Width = 64,
+            Width = 68,
             Height = 32,
-            Radius = 8,
+            Radius = 10,
             Background = _theme.Field,
             BorderBrush = _theme.Border,
             BorderThickness = new Thickness(1),
@@ -823,7 +1035,7 @@ internal sealed partial class SettingsWindow : Window
         var right = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Width = 220,
+            Width = 236,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -837,7 +1049,7 @@ internal sealed partial class SettingsWindow : Window
         Action<int> onPick, Action<SquircleCombo>? keep = null)
     {
         var left = LabelStack(title, desc, _font, _text, _subtle);
-        var combo = new SquircleCombo(_theme, 220);
+        var combo = new SquircleCombo(_theme, 236);
         AutomationProperties.SetName(combo, title);
         if (desc is not null) AutomationProperties.SetHelpText(combo, desc);
         combo.SetItems(labels, selected);
@@ -856,8 +1068,8 @@ internal sealed partial class SettingsWindow : Window
     /// </summary>
     FrameworkElement BuildCategoryOrderRow()
     {
-        const double rowHeight = 36, rowGap = 2, step = rowHeight + rowGap;
-        var stack = new StackPanel { Margin = new Thickness(16, 12, 16, 12) };
+        const double rowHeight = 38, rowGap = 2, step = rowHeight + rowGap;
+        var stack = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };
         stack.Children.Add(LabelStack(Loc.T("Category order"),
             Loc.T("Drag a category up or down to change its order in the Launchpad. Suggestions stay at the top."),
             _font, _text, _subtle));
@@ -1112,9 +1324,9 @@ internal sealed partial class SettingsWindow : Window
         Typo.Crisp(label);
         var chevron = new TextBlock
         {
-            Text = "\u203A",
-            FontFamily = _font,
-            FontSize = 16,
+            Text = "\uE76C",
+            FontFamily = Typo.Icons,
+            FontSize = 12,
             Foreground = _theme.Muted,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -1130,12 +1342,12 @@ internal sealed partial class SettingsWindow : Window
         {
             Background = Brushes.Transparent,
             NormalBackground = Brushes.Transparent,
-            HoverBackground = _theme.RowHover,
-            PressedBackground = _theme.RowPressed,
-            Radius = 10,
-            MinHeight = 52,
-            Padding = new Thickness(8, 0, 8, 0),
-            Margin = new Thickness(8, 2, 8, 2),
+            HoverBackground = _theme.RowTint,
+            PressedBackground = _theme.RowHover,
+            Radius = 12,
+            MinHeight = 56,
+            Padding = new Thickness(14, 0, 14, 0),
+            Margin = new Thickness(6, 4, 6, 4),
             Cursor = Cursors.Hand,
             Child = grid,
         };

@@ -43,7 +43,7 @@ public class GlassStyleTests
     [Fact]
     public void Dock_and_island_are_one_cool_family_at_different_thickness()
     {
-        // 深色：两边都是冷调墨水（B > G > R），Dock 比岛亮且更透明——岛是灵动岛的黑，Dock 是烟熏玻璃。
+        // 深色：两边都是冷调墨水（B > G > R），Dock 底色比岛亮一档但 alpha 更低——岛是灵动岛的黑，Dock 是透光的烟熏玻璃。
         var dockDark = GlassStyle.DockSurface(true);
         var islandDark = GlassStyle.IslandSurface(true);
         Assert.True(dockDark.B > dockDark.G && dockDark.G > dockDark.R);
@@ -64,37 +64,54 @@ public class GlassStyleTests
     [Fact]
     public void Ink_over_the_blur_reproduces_the_approved_tones_on_a_near_black_wallpaper()
     {
-        // 用户在深色壁纸上一轮一轮定下来的亮度：深色 Dock ~22、岛 ~20；浅色 12-19 按用户“灰色太重”“更清透”“不要这么灰”
-        // Dock 从 55% 调薄到 30% 并把色调从冷灰 #828B98 提亮到近白 #DCE1E9，落在这张壁纸上约 84；浅色岛 50%（#F5F7FA）约 136。
-        // 模糊底座不改平均亮度，换成"底座 + 墨水"之后，在那张壁纸（luma 24）上必须落回同一档。
-        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(true), Wallpaper)), 18, 24);
+        // 2026-12-30 起 Dock 墨水与主题解耦：暗底统一用浅冷墨提亮（在这张 luma 24 壁纸上约 69，比壁纸亮约 45 级）；
+        // 灵动岛仍按主题走，保持原有亮度（深色约 18、浅色约 136）。
+        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(true), Wallpaper)), 64, 76);
         Assert.InRange(Luma(Composite(GlassStyle.IslandSurface(true), Wallpaper)), 13, 21);
-        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(false), Wallpaper)), 78, 88);
+        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(false), Wallpaper)), 64, 76);
         Assert.InRange(Luma(Composite(GlassStyle.IslandSurface(false), Wallpaper)), 130, 140);
     }
 
     [Fact]
-    public void Dark_dock_matches_the_island_near_black_family()
+    public void Dock_ink_flips_polarity_with_backdrop_not_theme()
     {
-        // 用户 2026-12-18：深色下 Dock 和灵动岛反差太大、不统一。Dock 回到岛同一档近黑玻璃，
-        // 只比岛略亮 3–4 级；区分靠五层玻璃高光/渐变和外沿，不再靠一块灰底色。
-        // 12-19 起始档按用户“再透一点”“更清透一点”“还是偏糊偏灰”调薄，之后“深色模式的着色也浅一点”再降一档到 28%（岛 36%）：
-        // 近黑壁纸上亮度几乎不变，亮内容透出来的更多。
-        var ink = GlassStyle.DockSurface(true);
-        var island = GlassStyle.IslandSurface(true);
-        Assert.InRange(Luma(Composite(ink, 0)), 4, 20);
-        Assert.InRange(Luma(Composite(ink, 20)), 16, 25);
-        Assert.InRange(Luma(Composite(ink, 255)), 183, 195);
-        double gapDark = Luma(Composite(ink, 20)) - Luma(Composite(island, 20));
-        Assert.InRange(gapDark, 1, 8);
-        Assert.True(Luma(Composite(ink, 255)) - Luma(Composite(ink, 0)) >= 65,
-            "Dock 玻璃要透光：亮壁纸/亮窗口能透出来，而不是被压成一块实板");
-        // 背后是白窗口时墨水加厚到满档：两边都还是近黑，Dock 不比岛亮太多。
-        var inkBright = GlassStyle.DockSurface(true, GlassStyle.TintSteps);
-        var islandBright = GlassStyle.IslandSurface(true, GlassStyle.TintSteps);
-        Assert.InRange(Luma(Composite(inkBright, 255)), 46, 58);
-        Assert.True(Luma(Composite(inkBright, 255)) - Luma(Composite(islandBright, 255)) <= 15,
-            "亮背景上也不能和灵动岛拉开太大反差");
+        // 2026-12-30 用户："深色模式白底好、浅色模式深底好，很矛盾；窗口颜色也不一定" →
+        // Dock 墨水与系统主题解耦：背后暗用浅冷墨提亮（+42 级），背后亮用深冷墨压暗（−52 级），
+        // 白板图标在任何背景色下都立得住；两端 alpha 都很低，保持高透光。
+        var darkTheme = GlassStyle.DockSurface(true, 0);
+        var lightTheme = GlassStyle.DockSurface(false, 0);
+        Assert.Equal((darkTheme.R, darkTheme.G, darkTheme.B, darkTheme.A),
+            (lightTheme.R, lightTheme.G, lightTheme.B, lightTheme.A));
+        var darkBright = GlassStyle.DockSurface(true, GlassStyle.TintSteps);
+        var lightBright = GlassStyle.DockSurface(false, GlassStyle.TintSteps);
+        Assert.Equal((darkBright.R, darkBright.G, darkBright.B, darkBright.A),
+            (lightBright.R, lightBright.G, lightBright.B, lightBright.A));
+
+        double overDark = Luma(Composite(GlassStyle.DockSurface(false, 0), 24));
+        Assert.InRange(overDark, 64, 76);
+        Assert.True(overDark >= 24 + 38, $"暗底上浅墨要提亮约 42 级：{overDark:F1}");
+        double overWhite = Luma(Composite(GlassStyle.DockSurface(false, GlassStyle.TintSteps), 255));
+        Assert.InRange(overWhite, 165, 180);
+        Assert.True(overWhite <= 255 - 70, $"亮底 35% 暗层要把白底压暗约 82 级：{overWhite:F1}");
+        Assert.True(GlassStyle.DockSurface(true, 0).A <= 0x50, "暗底浅墨 alpha 应 ≤ 80");
+        Assert.True(GlassStyle.DockSurface(true, GlassStyle.TintSteps).A <= 0x60, "亮底 35% 暗层 alpha 应 ≤ 96");
+        // 中间亮度（tint=6）保留一层很薄的中性 veil（旧版这里归零，过渡中点玻璃会闪断消失。
+        Assert.InRange(GlassStyle.DockSurface(false, 6).A, 10, 24);
+    }
+
+    [Fact]
+    public void Dock_crosses_polarity_through_a_soft_neutral_veil()
+    {
+        // 极性过零（tint≈6）两侧都连续：alpha 不归零、相邻步进不跳变，颜色经 OKLab 混合成中性灰而不是硬切。
+        for (double tint = 4.5; tint <= 7.5; tint += 0.1)
+            Assert.True(GlassStyle.DockSurface(false, tint).A >= 12, $"tint={tint:0.0} 过零不应消失");
+        var below = GlassStyle.DockSurface(false, 5.8);
+        var above = GlassStyle.DockSurface(false, 6.2);
+        Assert.True(Math.Abs(below.A - above.A) <= 4, $"过零 alpha 应连续：{below.A} vs {above.A}");
+        var mid = GlassStyle.DockSurface(false, 6);
+        Assert.InRange(mid.R, 70, 180);
+        var midEdge = GlassStyle.DockEdgeInk(6);
+        Assert.InRange(midEdge.R, 70, 225);
     }
 
     [Fact]
@@ -103,7 +120,7 @@ public class GlassStyleTests
         var ink = GlassStyle.IslandSurface(true);
         Assert.True(Luma(Composite(ink, 0)) < 20, "灵动岛应当保持 Apple 灵动岛的近黑，而不是跟着板子一起变灰");
         Assert.True(Luma(Composite(ink, 20)) < Luma(Composite(GlassStyle.DockSurface(true), 20)) + 1,
-            "灵动岛仍然是最深的那一块，Dock 只能比它略亮一档");
+            "灵动岛仍然是最深的那一块，Dock 比它更透但仍在近黑一家");
     }
 
     [Fact]
@@ -129,16 +146,16 @@ public class GlassStyleTests
     [Fact]
     public void Light_dock_is_clear_glass_not_a_grey_plate()
     {
-        // 浅色 Dock（2026-12-19 “浅色模式不要这么灰知道吗 / 学学apple”）：清透近白 #DCE1E9@30%（70% 透出背景）。
-        // 暗背景上明显提亮（纯黑上约 67、近黑壁纸上约 84），纯白底上接近白（约 246）不再把亮背景压灰；
-        // 白窗口上自适应加厚到 50% 也只有约 240 —— 轮廓靠模糊、折射带、描边和柔和阴影，不靠一层灰。
+        // 2026-12-30 起 Dock 与主题解耦、按背后亮度自适应极性：
+        // 起始档（暗底）浅冷墨 #E2E7EF@22%：纯黑上约 50、近黑壁纸约 69、纯白上约 250；
+        // 亮底档按 Apple Clear 规则加 35% 暗层（#12131A）：白底上压到约 173，托住白板图标。
         var ink = GlassStyle.DockSurface(false);
-        Assert.InRange(Luma(Composite(ink, 0)), 62, 72);
-        Assert.InRange(Luma(Composite(ink, 255)), 240, 250);
+        Assert.InRange(Luma(Composite(ink, 0)), 44, 58);
+        Assert.InRange(Luma(Composite(ink, 255)), 244, 254);
         // 仍要透光：半透明墨水必须真的给背景留出可观比例（alpha ≤ 60%）。
         Assert.True(ink.A <= 0x9A, $"浅色板的透光率不够：alpha=0x{ink.A:X2}");
         double overWhite = Luma(Composite(GlassStyle.DockSurface(false, GlassStyle.TintSteps), 255));
-        Assert.InRange(overWhite, 232, 246);
+        Assert.InRange(overWhite, 165, 180);
     }
 
     [Fact]
@@ -153,11 +170,10 @@ public class GlassStyleTests
     }
 
     [Fact]
-    public void Glass_rims_follow_the_icon_stroke_algorithm_and_unify_dock_with_island()
+    public void Glass_rims_follow_the_measured_curve_and_unify_dock_with_island()
     {
-        // 2026-12-19 用户：“灵动岛和 Dock 的描边参考我们最新的图标的描边算法，统一一下”→“太粗了 渐变不明显”→“观感是实线
-        // 没任何渐变的感觉”。玻璃和图标共用 Core/RimStroke 的环形标尺与画法（左上最亮、左下最暗，角度按外形宽高比归一化），
-        // 但取色是玻璃自己的强对比半透明白 key line：深色 7%→44%、浅色 0%→40%（左上亮到左下几乎隐没），
+        // 玻璃沿用 Core/RimStroke 的实测环形标尺与画法（左上最亮、左下最暗，角度按外形宽高比归一化），
+        // 取色是强对比半透明白 key line：深色 7%→44%、浅色 0%→40%（左上亮到左下几乎隐没），
         // 不叠加均匀的倒角亮带（那会把渐变吃掉）；Dock 与灵动岛完全同一套。
         foreach (bool dark in new[] { true, false })
         {
@@ -184,10 +200,11 @@ public class GlassStyleTests
     public void Dock_edge_rim_fades_out_at_both_ends_and_peaks_in_the_middle()
     {
         // 2026-12-29 用户："玻璃框描边只要上下、左右不要，上下描边左右渐变（两端淡出、中间亮）"。
-        // Dock 板上下两条水平发丝线用中心对称包络，两端严格透明、中间取玻璃 key line 峰值亮度。
+        // Dock 板上下两条水平发丝线用中心对称包络，两端严格透明、中间取更浅一档的峰值亮度。
         foreach (bool dark in new[] { true, false })
         {
-            byte peak = dark ? GlassStyle.GlassKeyDarkHi : GlassStyle.GlassKeyLightHi;
+            byte peak = dark ? GlassStyle.DockEdgePeakDark : GlassStyle.DockEdgePeakLight;
+            Assert.True(peak < (dark ? GlassStyle.GlassKeyDarkHi : GlassStyle.GlassKeyLightHi), "上下描边应比环形描边浅");
             Assert.Equal(0, GlassStyle.DockEdgeAlpha(dark, 0));
             Assert.Equal(0, GlassStyle.DockEdgeAlpha(dark, 1));
             Assert.Equal(peak, GlassStyle.DockEdgeAlpha(dark, 0.5));
@@ -195,31 +212,50 @@ public class GlassStyleTests
             Assert.True(GlassStyle.DockEdgeAlpha(dark, 0.1) < GlassStyle.DockEdgeAlpha(dark, 0.3));
             Assert.True(GlassStyle.DockEdgeAlpha(dark, 0.9) < GlassStyle.DockEdgeAlpha(dark, 0.7));
         }
+        // 反差色跟自适应极性走：背后暗（tint 0）用白线，背后亮（tint 12）用深冷墨线
+        var onDarkBackdrop = GlassStyle.DockEdgeInk(0);
+        var onBrightBackdrop = GlassStyle.DockEdgeInk(GlassStyle.TintSteps);
+        Assert.True(onDarkBackdrop.R > 200 && onDarkBackdrop.G > 200 && onDarkBackdrop.B > 200);
+        Assert.True(onBrightBackdrop.R < 60 && onBrightBackdrop.G < 60 && onBrightBackdrop.B < 60);
     }
 
     [Fact]
-    public void Rim_stroke_ranges_match_the_measured_icon_algorithm()
+    public void Rim_stroke_follows_the_measured_curve()
     {
-        // 线宽/倒角比例与图标同一套：128px 画布外沿约 1px、倒角约 1.3px；小板夹到 0.85 / 0.75 DIU。
-        Assert.Equal(128 * 0.008, RimStroke.RimWidth(128), 9);
-        Assert.Equal(0.85, RimStroke.RimWidth(49), 9);
-        Assert.Equal(128 * 0.010, RimStroke.BevelWidth(128), 9);
-        Assert.Equal(0.75, RimStroke.BevelWidth(49), 9);
+        // 实测标尺归一化：左上最亮、左下最暗；玻璃描边与图标反差描边共用同一套标尺。
         Assert.True(RimStroke.RimNorm(225) > 0.99, "左上应当是最亮点");
         Assert.True(RimStroke.RimNorm(122) < 0.05, "左下应当是最暗点");
-        Assert.InRange(RimStroke.WhiteShade(225, false).R, 235, 237);
-        Assert.InRange(RimStroke.WhiteShade(122, false).R, 207, 209);
-        Assert.InRange(RimStroke.WhiteShade(225, true).R, 248, 250);
-        Assert.InRange(RimStroke.KeyLineInk(225, true).A, 0x4C, 0x4D);
-        Assert.InRange(RimStroke.KeyLineInk(122, true).A, 0x22, 0x23);
-        Assert.InRange(RimStroke.KeyLineInk(225, false).A, 0x32, 0x33);
-        Assert.InRange(RimStroke.KeyLineInk(122, false).A, 0x08, 0x09);
     }
 
     [Fact]
-    public void Rim_angle_is_normalised_to_the_outline_aspect_like_an_icon()
+    public void Icon_rim_ink_contrasts_with_its_plate()
     {
-        // 图标是正方形：屏幕角度就是标尺角度；长条玻璃板按宽高归一化后，四个角落在和图标相同的
+        double Luma(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+        var whitePlate = Color.FromRgb(0xF2, 0xF3, 0xF6);
+        var darkPlate = Color.FromRgb(0x2F, 0x30, 0x36);
+        Assert.True(RimStroke.LightPlate(whitePlate));
+        Assert.False(RimStroke.LightPlate(darkPlate));
+
+        var onWhite = RimStroke.ContrastInk(225, whitePlate);
+        var onDark = RimStroke.ContrastInk(225, darkPlate);
+        Assert.True(Luma(onWhite) < 0.2, "浅底板上的描边要是深色反差线");
+        Assert.True(Luma(onDark) > 0.8, "深色底板上的描边要是亮色反差线");
+        // 半透明收敛，不硬成贴纸线；左上比左下更亮/更淡的实测曲线方向不丢
+        Assert.InRange(onWhite.A, 0x40, 0x90);
+        Assert.InRange(onDark.A, 0x40, 0xB0);
+        Assert.True(RimStroke.ContrastInk(225, darkPlate).A > RimStroke.ContrastInk(122, darkPlate).A);
+        Assert.True(RimStroke.ContrastInk(122, whitePlate).A > RimStroke.ContrastInk(225, whitePlate).A);
+
+        // 相对图标底色选反差大的一侧（WCAG 相对亮度，不是 gamma 平均亮度）：
+        // 微信绿这类中等饱和色要深线，深蓝/纯蓝要白线
+        Assert.True(RimStroke.LightPlate(Color.FromRgb(0x07, 0xC1, 0x60)), "中等亮度饱和绿应选深色反差线");
+        Assert.False(RimStroke.LightPlate(Color.FromRgb(0x00, 0x00, 0xFF)), "纯蓝应选亮色反差线");
+    }
+
+    [Fact]
+    public void Rim_angle_is_normalised_to_the_outline_aspect()
+    {
+        // 正方形按屏幕角度就是标尺角度；长条玻璃板按宽高归一化后，四个角落在同样的
         // 225°/315°/135°/45°（左上最亮、左下最暗），渐变才能沿长边铺开 —— 否则长边只占标尺 ~40°，看着是纯色。
         Assert.Equal(225, RimStroke.PerimeterAngle(0, 0, 5, 5, 5, 5), 6);
         Assert.Equal(315, RimStroke.PerimeterAngle(10, 0, 5, 5, 5, 5), 6);
@@ -259,10 +295,15 @@ public class GlassStyleTests
             Assert.True(GlassStyle.BodyAlpha(true, island, GlassStyle.TintSteps) > GlassStyle.BodyAlpha(true, island, 0));
             Assert.True(GlassStyle.BodyAlpha(false, island, GlassStyle.TintSteps) > GlassStyle.BodyAlpha(false, island, 0));
         }
-        // 墨水的色相在每个档位上都不变（只有 alpha 变）。
-        var dark0 = GlassStyle.DockSurface(true, 0);
-        var darkMax = GlassStyle.DockSurface(true, GlassStyle.TintSteps);
-        Assert.Equal((dark0.R, dark0.G, dark0.B), (darkMax.R, darkMax.G, darkMax.B));
+        // 灵动岛墨水色相在所有档位不变（只有 alpha 变）；Dock 则随背后亮度在浅墨/深墨之间切换极性。
+        var islandDark0 = GlassStyle.IslandSurface(true, 0);
+        var islandDarkMax = GlassStyle.IslandSurface(true, GlassStyle.TintSteps);
+        Assert.Equal((islandDark0.R, islandDark0.G, islandDark0.B), (islandDarkMax.R, islandDarkMax.G, islandDarkMax.B));
+        var dockDark0 = GlassStyle.DockSurface(false, 0);
+        var dockDarkMax = GlassStyle.DockSurface(false, GlassStyle.TintSteps);
+        Assert.True(dockDark0.B > dockDark0.G && dockDark0.G > dockDark0.R, "暗底浅墨仍是冷调");
+        Assert.True(dockDarkMax.B > dockDarkMax.G && dockDarkMax.G > dockDarkMax.R, "亮底深墨仍是冷调");
+        Assert.True(dockDarkMax.R < dockDark0.R - 100, "亮底应切到深墨");
         // 浅色文字面压在白窗口上（满档）深字仍要读得清。
         double overWhite = RelativeLuminance(Composite(GlassStyle.IslandSurface(false, GlassStyle.TintSteps), 255));
         double ink = RelativeLuminance(Color.FromRgb(0x1D, 0x1D, 0x1F));

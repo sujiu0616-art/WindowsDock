@@ -110,11 +110,13 @@ internal sealed class BackdropWindow : Window
         ApplyTheme();
     }
 
+    readonly TintGovernor _tintGovernor = new();
+
     /// <summary>
-    /// 底座平均色变了（<see cref="BackdropSample"/> 读数，0–255）：换成自适应档位，逐档淡入。
+    /// 底座平均色变了（<see cref="BackdropSample"/> 读数，0–255）：经防抖器换成自适应档位，逐档淡入。
     /// </summary>
     public void SetBackdrop(double r, double g, double b) =>
-        _tint.MoveTo(GlassStyle.TintLevel(GlassStyle.BackdropLuma(r, g, b)));
+        _tint.MoveTo(_tintGovernor.Step(GlassStyle.BackdropLuma(r, g, b), Environment.TickCount64));
 
     /// <summary>
     /// 摆放玻璃板（物理像素），并把描边与阴影按同一条 squircle 画在它外面。
@@ -306,7 +308,7 @@ internal sealed class BackdropWindow : Window
         double _radius;
         bool _edges;
         bool _dark = true;
-        int _tint;
+        double _tint;
         // 背后静止后盖在系统模糊上的液态玻璃副本（见 GlassMaterial）；透明度为 0 时什么都不画。
         BitmapSource? _material;
         Rect _materialRect;
@@ -333,9 +335,9 @@ internal sealed class BackdropWindow : Window
             InvalidateVisual();
         }
 
-        public void SetTint(int tint)
+        public void SetTint(double tint)
         {
-            if (tint == _tint) return;
+            if (Math.Abs(tint - _tint) < 1e-4) return;
             _tint = tint;
             InvalidateVisual();
         }
@@ -359,6 +361,7 @@ internal sealed class BackdropWindow : Window
             if (_material is { } material && _materialOpacity > 0 && _materialRect.Width > 0 && _materialRect.Height > 0)
             {
                 // 轮廓用同一条 squircle：副本自己的轮廓是圆弧，只在角部差亚像素，裁掉就严丝合缝。
+                // 副本由 BackdropSample 的逐窗口 WGC 合成（WGC 不可用时退回 PrintWindow 逐窗口合成）。
                 dc.PushClip(Squircle.Create(_plate, _radius));
                 dc.PushOpacity(_materialOpacity);
                 dc.DrawImage(material, _materialRect);

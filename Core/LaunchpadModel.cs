@@ -65,6 +65,11 @@ internal sealed class LaunchpadEntry
     /// <summary>128 px（<see cref="IconSize"/>）图标；后台线程填，填好之前是 null。</summary>
     public ImageSource? Icon { get; set; }
 
+    /// <summary>启动台「文件」页的桌面文件条目（null = 应用）。</summary>
+    public DesktopFileKind? FileKind { get; init; }
+
+    public bool IsDesktopFile => FileKind is not null;
+
     /// <summary>
     /// 自动分类（右键里手动改过的优先）。由 <see cref="AppCategories.Assign"/> 在后台线程填；
     /// 没填过之前是 <see cref="AppCategory.Other"/>。
@@ -878,6 +883,11 @@ internal static class LaunchpadModel
         if (string.IsNullOrEmpty(entry.Shortcut)) return;
         try
         {
+            if (entry.IsDesktopFile)
+            {
+                DesktopFiles.Open(entry);
+                return;
+            }
             if (entry.IsWebApp)
             {
                 WebApps.Open(entry.WebUrl!);

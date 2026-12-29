@@ -5,33 +5,21 @@ using System.Windows.Media;
 namespace WindowsDock.Core;
 
 /// <summary>
-/// The measured Apple Liquid Glass rim algorithm, shared by the Dock icons (<see cref="IconArt"/>) and the glass
-/// plates / island (<c>GlassStyle</c>) so the edges of everything on screen follow one rule:
-/// <list type="bullet">
-/// <item>White / light plates: an outer hairline in the measured neutral grey (208–237 in light mode; a brighter
-///   cool grey 224–250 in dark mode) plus a white inner bevel band just inside it.</item>
-/// <item>Dark / coloured / fill plates: a single translucent white glass "key line" (3%–20% alpha in light mode,
-///   13%–30% in dark mode) — no black shadow stroke, no inner bevel.</item>
-/// </list>
-/// The colour is not a plain vertical fade: it runs around the squircle perimeter through the measured curve
-/// (brightest at the top-left corner, darkest at the bottom-left; screen angles 0° = right, 90° = down, clockwise).
-/// WPF has no conic-gradient brush, so the outline is flattened and stroked segment by segment, each taking the
-/// colour for its midpoint angle from <see cref="WhiteRimInk"/>; pens are cached (only a few dozen distinct colours).
+/// 玻璃板、音乐灵动岛与图标共用的描边算法：沿 squircle 周长按实测曲线取色，
+/// 左上最亮、左下最暗（屏幕角度 0° = 右、90° = 下，顺时针）。WPF 没有 conic-gradient 画刷，
+/// 所以把轮廓压平后按角度逐段描：玻璃长条合并同色小段（平头端帽，避免半透明端帽重叠出亮斑），
+/// 图标用逐段圆头线。图标描边走 <see cref="ContrastInk"/>，取与底板反差的方向（浅底深线、深底亮线）。
 /// </summary>
 internal static class RimStroke
 {
-    public const byte LightKeyRimLo = 0x08;   // 3% white at the darkest (bottom-left)
-    public const byte LightKeyRimHi = 0x33;   // 20% white at the brightest (top-left)
-    public const byte DarkKeyRimLo = 0x22;    // 13% white at the darkest
-    public const byte DarkKeyRimHi = 0x4D;    // 30% white at the brightest
-    public const byte DarkWhiteRimLo = 0xE0;  // 224 at the darkest
-    public const byte DarkWhiteRimHi = 0xFA;  // 250 at the brightest
-    public const byte WhiteBevelAlpha = 0x80;
-    // Hairline stroke widths relative to the plate's short side (128px icon canvas ≈ 1px rim + 1.3px bevel;
-    // small plates clamp at 0.85 / 0.75 DIU so the line never disappears).
-    public const double RimRatio = 0.008, BevelRatio = 0.010;
+    // 图标描边线宽相对边长的比例。2026-12-30：原来 0.008 在 Dock 82px 解码、70px 显示下只有 0.7px 物理像素，
+    // 圆角斜向抗锯齿把它洗掉、只剩水平/垂直直边看得见（用户截图："四个角像没有，突然来了一横或一竖"）；
+    // 提到 0.018（82px 画布≈1.5px、显示≈1.3px）四角才连成一条完整的线。倒角同步略加宽。
+    public const double RimRatio = 0.018, BevelRatio = 0.012;
+    /// <summary>浅底图标外描边里侧那圈半透明白倒角（比旧的 0x80 收一点，和深色反差线并存不抢戏）。</summary>
+    public const byte LightPlateBevelAlpha = 0x55;
 
-    /// <summary>Measured stroke shade at screen angles (0° = right, 90° = down, 180° = left, 270° = up); each entry is (angle°, final grey 0–255).</summary>
+    /// <summary>实测玻璃高光标尺：屏幕角度 → 灰度（0–255）。</summary>
     static readonly (double Angle, double Shade)[] WhiteRimInk =
     {
         (0, 222.3), (10, 222.8), (17.4, 223), (28, 224), (40, 223.6), (52, 223), (62, 222.3),
@@ -50,34 +38,52 @@ internal static class RimStroke
     static readonly ConcurrentDictionary<long, Pen> FlatPens = new();
 
     /// <summary>外沿主描边线宽（DIU）：图标按边长比例，玻璃板按短边；最小 0.85 DIU 发丝线。</summary>
-    public static double RimWidth(double side) => Math.Max(0.85, side * RimRatio);
+    public static double RimWidth(double side) => Math.Max(1.0, side * RimRatio);
 
-    /// <summary>内沿倒角带宽度（DIU，仅白色/浅色样式有）。</summary>
-    public static double BevelWidth(double side) => Math.Max(0.75, side * BevelRatio);
+    /// <summary>内沿倒角带宽度（DIU，仅浅色图标底板有）。</summary>
+    public static double BevelWidth(double side) => Math.Max(0.8, side * BevelRatio);
+
+    /// <summary>sRGB 相对亮度（WCAG）：先线性化再按 0.2126/0.7152/0.0722 加权。</summary>
+    static double RelativeLuminance(Color c)
+    {
+        static double Lin(byte v)
+        {
+            double s = v / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
+    }
+
+    /// <summary>
+    /// 这块图标底色上，深墨线还是近白线反差更大（2026-12-30 用户："描边反差色是相对图标来说的"）。
+    /// 用 WCAG 相对亮度找深墨（#101218，L≈0.006）与近白（#F6F8FC，L≈0.945）的对比度交叉点：
+    /// (L+0.05)/0.056 = 1.0/(L+0.05) → L≈0.186。高于它深线更醒目，低于它白线更醒目；
+    /// 不能只看 gamma 编码的平均亮度（0.58 会把微信绿这类中等饱和色误判成要用白线）。
+    /// </summary>
+    public static bool LightPlate(Color plate) => RelativeLuminance(plate) >= 0.186;
+
+    /// <summary>
+    /// 图标描边的反差色（相对图标自己的底色/填充色）：相对亮度高的底色用偏冷深墨线，低的用偏冷近白线；
+    /// 透明度沿实测标尺在 25%–60% 之间起伏（左上受光处浅一点、左下更沉），发丝线细而不脏，
+    /// 保证和图标有明确反差又不至于变成一圈生硬的贴纸黑边/白边。
+    /// </summary>
+    public static Color ContrastInk(double angle, Color plate)
+    {
+        double t = RimNorm(angle);
+        // 2026-12-30 用户："图标描边也渐变得缓一点"：峰值到谷值的透明度差收窄到约 11%（原 24%），
+        // 平均值保持和之前接近，轮廓依然清楚但绕一圈的明暗变化更轻、更像同一条发丝线。
+        if (LightPlate(plate))
+        {
+            byte a = (byte)Math.Round(0x42 + (0x5A - 0x42) * (1 - t));
+            return Color.FromArgb(a, 0x10, 0x12, 0x18);
+        }
+        byte b = (byte)Math.Round(0x4E + (0x66 - 0x4E) * t);
+        return Color.FromArgb(b, 0xF6, 0xF8, 0xFC);
+    }
 
     /// <summary>实测标尺归一化：0 = 左下最暗、1 = 左上最亮，环形单调。</summary>
     public static double RimNorm(double angle) =>
         Math.Clamp((RimShade(angle) - WhiteRimLo) / (WhiteRimHi - WhiteRimLo), 0, 1);
-
-    /// <summary>白色/浅色板的描边取色：浅色模式用实测的中性灰（208–237），深色模式换更亮的冷灰（224–250）。</summary>
-    public static Color WhiteShade(double angle, bool dark)
-    {
-        double t = RimNorm(angle);
-        byte gray = dark
-            ? (byte)Math.Round(DarkWhiteRimLo + (DarkWhiteRimHi - DarkWhiteRimLo) * t)
-            : (byte)Math.Round(WhiteRimLo + (WhiteRimHi - WhiteRimLo) * t);
-        return Color.FromRgb(gray, gray, gray);
-    }
-
-    /// <summary>深色/彩色/暗色玻璃的 key line 取色：半透明白色玻璃高光，深色模式更亮（13%–30% vs 3%–20%）。</summary>
-    public static Color KeyLineInk(double angle, bool dark)
-    {
-        double t = RimNorm(angle);
-        byte alpha = dark
-            ? (byte)Math.Round(DarkKeyRimLo + (DarkKeyRimHi - DarkKeyRimLo) * t)
-            : (byte)Math.Round(LightKeyRimLo + (LightKeyRimHi - LightKeyRimLo) * t);
-        return Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
-    }
 
     /// <summary>沿周长角度在实测标尺上线性插值；0° 与 360° 同色，首尾相接。</summary>
     public static double RimShade(double angle)
@@ -94,10 +100,8 @@ internal static class RimStroke
     }
 
     /// <summary>
-    /// Angle around the outline for the measured curve. Coordinates are normalised to the bounding box's half-extents
-    /// first, so a square icon and a long thin glass plate map their four corners to the same angles (TL 225°,
-    /// TR 315°, BL 135°, BR 45°): the top-left → bottom-left gradient runs along the plate's long edges too, instead
-    /// of being squeezed into 40° of the scale (which read as a flat colour on the Dock).
+    /// 轮廓周长角度：先把坐标归一化到外接框半轴，再求角度，于是长条玻璃板的四个角仍落在
+    /// TL 225° / TR 315° / BL 135° / BR 45°，渐变沿长边铺开，不会挤在标尺的一小段里读成纯色。
     /// </summary>
     public static double PerimeterAngle(double x, double y, double cx, double cy, double halfW, double halfH)
     {
@@ -106,9 +110,7 @@ internal static class RimStroke
     }
 
     /// <summary>
-    /// Icon version: the squircle outline is stroked piece by piece, every piece its own round-capped line with the
-    /// colour for its midpoint angle (opaque white-plate rings tolerate overlapping caps; icons are small so the
-    /// per-segment cost is negligible).
+    /// 图标描边：squircle 轮廓逐小段画圆头线，每段取中点角度的反差色（图标小，逐段开销可忽略）。
     /// </summary>
     public static void StrokeGradientRim(DrawingContext dc, Geometry shape, Rect bounds, double thickness, Func<double, Color> ink)
     {
@@ -143,10 +145,7 @@ internal static class RimStroke
     }
 
     /// <summary>
-    /// Glass version for long outlines: the same measured curve and normalised angle, but consecutive segments of the
-    /// same colour are merged into one polyline (flat caps, round joins). Drawing translucent hairlines as separate
-    /// round-capped segments doubles the alpha wherever the caps overlap — on a 1286px-wide plate that showed up as a
-    /// string of bright beads; merged runs share exact cross-sections instead and read as one continuous hairline.
+    /// 长轮廓渐变描边：相邻同色小段合并成一条折线（平头端帽 + 圆角连接），避免半透明端帽重叠叠出亮珠。
     /// </summary>
     public static void StrokeGradientRing(DrawingContext dc, Geometry shape, Rect bounds, double thickness, Func<double, Color> ink,
         double tolerance, double maxStep)

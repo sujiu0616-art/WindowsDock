@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using WindowsDock.Interop;
 using static WindowsDock.Interop.NativeMethods;
 
 namespace WindowsDock.Core;
@@ -68,6 +69,20 @@ internal static class CommandLine
             case "--export-icon-library":
                 // 调 IconArt / 默认图标样式后重新导出内置图标库（见 Core/IconLibrary.cs）
                 return IconLibrary.Export(args.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "WindowsDock-icon-library")) == 0 ? 0 : 1;
+            case "--probe-capture":
+                // 诊断：验证 PrintWindow 能否拿到真实画面（见 Core/CaptureProbe.cs）
+                return CaptureProbe.Run();
+            case "--probe-gc":
+                // 诊断：验证 Windows.Graphics.Capture 抓显示器能否拿到真实帧（见 Core/GraphicsCaptureSource.cs）
+                return ProbeGraphicsCapture();
+            case "--probe-wgc":
+                // 诊断：验证逐窗口 WGC + D3D11 staging 读回（见 Core/WindowCapture.cs）
+                return ProbeWindowCapture();
+            case "--probe-new-menu":
+                // 诊断：转储桌面背景系统右键菜单与「新建」子菜单（见 Core/ShellNewMenu.cs）
+                return ShellNewMenu.Probe();
+            case "--probe-new-menu-invoke":
+                return ShellNewMenu.Probe(invokeFolder: true);
             case "--version":
                 Print(Version);
                 return 0;
@@ -439,6 +454,93 @@ internal static class CommandLine
     }
 
     /// <summary>A WinExe has no console: write to the one of the command prompt that started it, if any.</summary>
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromPoint(ProbePoint pt, uint flags);
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProbePoint { public int X, Y; }
+
+    static int ProbeGraphicsCapture()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "wd-gc-probe.txt");
+        var lines = new List<string>();
+        try
+        {
+            lines.Add($"IsSupported={GraphicsCaptureSource.IsSupported}");
+            using var cap = new GraphicsCaptureSource();
+            IntPtr monitor = MonitorFromPoint(new ProbePoint { X = 0, Y = 0 }, 2);
+            byte[]? first = null;
+            int fw = 0, fh = 0, frames = 0;
+            cap.FrameReady += (px, w, h) =>
+            {
+                if (first is null) { first = px; fw = w; fh = h; }
+                Interlocked.Increment(ref frames);
+            };
+            bool ok = cap.Start(monitor);
+            lines.Add($"Start={ok} {cap.Width}x{cap.Height}");
+            long until = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < until && first is null) Thread.Sleep(50);
+            lines.Add($"frames={frames} first={(first is null ? "none" : $"{fw}x{fh}")}");
+            if (first is not null)
+            {
+                long r = 0, g = 0, b = 0;
+                int n = 0;
+                for (int y = fh / 4; y < fh * 3 / 4; y += 16)
+                for (int x = fw / 4; x < fw * 3 / 4; x += 16)
+                {
+                    int i = (y * fw + x) * 4;
+                    b += first[i]; g += first[i + 1]; r += first[i + 2]; n++;
+                }
+                lines.Add($"center mean=({r / n},{g / n},{b / n}) n={n}");
+            }
+        }
+        catch (Exception ex) { lines.Add("error: " + ex); }
+        File.WriteAllLines(path, lines);
+        return 0;
+    }
+
+    static int ProbeWindowCapture()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "wd-wgc-probe.txt");
+        var lines = new List<string>();
+        try
+        {
+            lines.Add($"Supported={WindowCapturePool.IsSupported}");
+            IntPtr target = WindowList.PickWindow(out string title);
+            lines.Add($"target=0x{target:X} '{title}'");
+            if (target != IntPtr.Zero && WindowList.TryFrameRect(target, out var wr))
+            {
+                int rw = Math.Min(240, wr.Width), rh = Math.Min(160, wr.Height);
+                var region = new RECT(wr.Left + (wr.Width - rw) / 2, wr.Top + (wr.Height - rh) / 2,
+                    wr.Left + (wr.Width - rw) / 2 + rw, wr.Top + (wr.Height - rh) / 2 + rh);
+                var spots = WindowList.Under(region);
+                lines.Add($"spots={spots.Count} " + string.Join(" | ", spots.Select(s => $"0x{s.Hwnd:X} {s.Rect.Width}x{s.Rect.Height}")));
+                var pool = new WindowCapturePool();
+                pool.Update(spots);
+                long until = Environment.TickCount64 + 3000;
+                bool any = false;
+                while (Environment.TickCount64 < until)
+                {
+                    foreach (var s in spots)
+                    {
+                        if (!pool.TryReadCrop(s.Hwnd, s.Rect, region, out var cr, out var px, out bool alpha)) continue;
+                        long rr = 0, gg = 0, bb = 0; int n = 0;
+                        for (int i = 0; i + 3 < px.Length; i += 16) { bb += px[i]; gg += px[i + 1]; rr += px[i + 2]; n++; }
+                        lines.Add($"crop 0x{s.Hwnd:X} {cr.Width}x{cr.Height} alpha={alpha} mean=({rr / Math.Max(1, n)},{gg / Math.Max(1, n)},{bb / Math.Max(1, n)}) n={n}");
+                        any = true;
+                    }
+                    if (any) break;
+                    Thread.Sleep(50);
+                }
+                if (!any) lines.Add("no frame within 3s");
+                pool.ReleaseAll();
+                Thread.Sleep(150);
+            }
+        }
+        catch (Exception ex) { lines.Add("error: " + ex); }
+        File.WriteAllLines(path, lines);
+        return 0;
+    }
+
     static void Print(string line)
     {
         if (!_attached)
