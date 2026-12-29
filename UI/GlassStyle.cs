@@ -22,10 +22,11 @@ namespace WindowsDock.UI;
 ///    轮廓靠模糊、折射带、描边和柔和阴影立住（浅色投影峰值只有 5.5%，宽而淡）。
 ///
 /// 平涂没有玻璃质感（用户 2026-12-18："这还有玻璃的质感吗"），所以墨水层叠层：纵向体渐变（上亮下暗）、
-/// 顶部淡出的白色高光、底部内阴影，最外沿的描边改成**和图标同一套环形标尺/画法**（<see cref="Core.RimStroke"/>，
-/// 2026-12-19 用户“灵动岛和 Dock 的描边参考最新的图标描边算法统一一下”）：沿 squircle 周长连续渐变
-/// （左上最亮、左下最暗，按板的宽高比归一化，长边也走完整段渐变）；玻璃统一用对比更强的半透明白 key line
-/// （深色 7%–44%、浅色 0%–40%），线宽比图标细、无倒角带；Dock 与灵动岛不再各配一组。
+/// 顶部淡出的白色高光、底部内阴影。
+///  - Dock 板描边（2026-12-29 用户："只要上下描边，左右不要，并且上下描边左右渐变（两端淡出、中间亮）"）：
+///    只画上下两条水平发丝线，收在圆角直边内、左右与圆角都不描；每条沿板宽按中心对称包络渐变，两端淡出到 0。
+///  - 音乐岛仍用**和图标同一套环形标尺/画法**（<see cref="Core.RimStroke"/>，2026-12-19 用户要求统一）：
+///    沿 squircle 周长连续渐变（左上最亮、左下最暗），玻璃用半透明白 key line（深色 7%–44%、浅色 0%–40%）。
 /// 所有 brush/pen 按主题 × 自适应档位冻结缓存，每档只建一次。
 /// </summary>
 internal static class GlassStyle
@@ -121,6 +122,34 @@ internal static class GlassStyle
     // 玻璃的描边比图标细一档（用户“太粗了”→“那个描边线 粗一丢丢”）：线宽按短边 max(0.70, 0.006×短边) DIU
     // （Dock 板厚 49 DIU → 0.70 DIU ≈ 1px @150%）；只有这一圈，不再叠加内沿白倒角带（那是一条均匀亮带，会把渐变吃掉）。
     const double GlassRimRatio = 0.006, GlassRimMin = 0.70;
+
+    /// <summary>
+    /// Dock 上下描边的水平渐变 alpha（t=0 最左、0.5 中间、1 最右）：两端淡出到 0、中间最亮。
+    /// 沿用玻璃 key line 的峰值亮度（深色 44%、浅色 40% 白），对称包络 sin(πt)^1.35 收得比线性更柔。
+    /// </summary>
+    internal static byte DockEdgeAlpha(bool dark, double t)
+    {
+        double x = Math.Clamp(t, 0, 1);
+        double envelope = Math.Pow(Math.Sin(Math.PI * x), 1.35);
+        byte peak = dark ? GlassKeyDarkHi : GlassKeyLightHi;
+        return (byte)Math.Round(peak * envelope);
+    }
+
+    static readonly Brush?[] DockEdgeRims = new Brush?[2];
+
+    static Brush DockEdgeBrush(bool dark)
+    {
+        int idx = dark ? 1 : 0;
+        if (DockEdgeRims[idx] is { } cached) return cached;
+        var stops = new GradientStopCollection();
+        for (int i = 0; i <= 16; i++)
+        {
+            double t = i / 16.0;
+            stops.Add(new GradientStop(Color.FromArgb(DockEdgeAlpha(dark, t), 0xFF, 0xFF, 0xFF), t));
+        }
+        // 相对笔刷坐标（0..1），随板宽自动铺满，不用每帧按板宽重建。
+        return DockEdgeRims[idx] = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(1, 0)));
+    }
 
     public static Color DockRim(bool dark) => RimInk(dark, 225);
 
@@ -244,7 +273,7 @@ internal static class GlassStyle
         var sets = island ? (dark ? IslandDarkSets : IslandLightSets) : (dark ? DockDarkSets : DockLightSets);
         int level = Math.Clamp(tint, 0, TintSteps);
         return sets[level] ??= new GlassBrushSet(Face(dark, island, level),
-            island ? IslandSurface(dark, level) : DockSurface(dark, level), dark);
+            island ? IslandSurface(dark, level) : DockSurface(dark, level), dark, island);
     }
 
     /// <summary>
@@ -271,11 +300,12 @@ internal static class GlassStyle
     sealed class GlassBrushSet
     {
         readonly Brush _body, _sheen, _shade;
-        readonly bool _dark;
+        readonly bool _dark, _island;
 
-        public GlassBrushSet(GlassFace face, Color baseMid, bool dark)
+        public GlassBrushSet(GlassFace face, Color baseMid, bool dark, bool island)
         {
             _dark = dark;
+            _island = island;
             var stops = new GradientStopCollection { new(face.Top, 0), new(baseMid, 0.5), new(face.Bottom, 1) };
             _body = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(0, 1)));
             _sheen = FadeOut(face.Sheen, 0.46);
@@ -290,11 +320,24 @@ internal static class GlassStyle
             dc.DrawGeometry(_shade, null, body);
             if (!rim) return;
 
-            // 描边和图标同一套算法（Core/RimStroke 的环形标尺 + 按宽高比归一化的角度），但玻璃只用一圈细的
-            // 半透明白 key line（左上最亮 → 左下隐没），比图标细，也没有内沿倒角带。
             double side = Math.Min(plate.Width, plate.Height);
             double rimWidth = Math.Max(GlassRimMin, side * GlassRimRatio);
             double half = rimWidth / 2;
+
+            if (!_island)
+            {
+                // Dock：只保留上下两条水平描边，左右两侧与圆角都不画；每条沿板宽两端淡出、中间最亮。
+                // 收进圆角直边内，线宽和原环形描边一致，避免两端超出 squircle 轮廓。
+                double inset = Math.Clamp(radius, 0, plate.Width * 0.45);
+                double x0 = plate.X + inset, x1 = plate.Right - inset;
+                if (x1 <= x0) return;
+                var brush = DockEdgeBrush(_dark);
+                dc.DrawRectangle(brush, null, new Rect(x0, plate.Y, x1 - x0, rimWidth));
+                dc.DrawRectangle(brush, null, new Rect(x0, plate.Bottom - rimWidth, x1 - x0, rimWidth));
+                return;
+            }
+
+            // 音乐岛保留原环形渐变描边（和图标同一套 Core/RimStroke 算法，半透明白 key line）。
             var rimRect = new Rect(plate.X + half, plate.Y + half,
                 Math.Max(0, plate.Width - rimWidth), Math.Max(0, plate.Height - rimWidth));
             RimStroke.StrokeGradientRing(dc, Squircle.Create(rimRect, Math.Max(0, radius - half)), rimRect, rimWidth,

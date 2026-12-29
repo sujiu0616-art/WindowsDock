@@ -181,6 +181,23 @@ public class GlassStyleTests
     }
 
     [Fact]
+    public void Dock_edge_rim_fades_out_at_both_ends_and_peaks_in_the_middle()
+    {
+        // 2026-12-29 用户："玻璃框描边只要上下、左右不要，上下描边左右渐变（两端淡出、中间亮）"。
+        // Dock 板上下两条水平发丝线用中心对称包络，两端严格透明、中间取玻璃 key line 峰值亮度。
+        foreach (bool dark in new[] { true, false })
+        {
+            byte peak = dark ? GlassStyle.GlassKeyDarkHi : GlassStyle.GlassKeyLightHi;
+            Assert.Equal(0, GlassStyle.DockEdgeAlpha(dark, 0));
+            Assert.Equal(0, GlassStyle.DockEdgeAlpha(dark, 1));
+            Assert.Equal(peak, GlassStyle.DockEdgeAlpha(dark, 0.5));
+            Assert.Equal(GlassStyle.DockEdgeAlpha(dark, 0.25), GlassStyle.DockEdgeAlpha(dark, 0.75));
+            Assert.True(GlassStyle.DockEdgeAlpha(dark, 0.1) < GlassStyle.DockEdgeAlpha(dark, 0.3));
+            Assert.True(GlassStyle.DockEdgeAlpha(dark, 0.9) < GlassStyle.DockEdgeAlpha(dark, 0.7));
+        }
+    }
+
+    [Fact]
     public void Rim_stroke_ranges_match_the_measured_icon_algorithm()
     {
         // 线宽/倒角比例与图标同一套：128px 画布外沿约 1px、倒角约 1.3px；小板夹到 0.85 / 0.75 DIU。

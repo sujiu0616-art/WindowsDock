@@ -444,6 +444,10 @@ internal sealed class LaunchpadWindow : Window
         }
         _selected = -1;
         _hovered = -1;
+        // 复用旧视觉树时，45s 清理断开的图标已由 FillCachedIcons 从磁盘填回，同步刷到格子上。
+        foreach (var entry in next)
+            if (_tilesByEntry.TryGetValue(entry, out var tiles))
+                foreach (var tile in tiles) tile.SetIcon(entry.Icon);
         ApplyStates();
         _message.Text = Loc.T("No Results");
         _message.Visibility = _results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -839,6 +843,13 @@ internal sealed class LaunchpadWindow : Window
         var token = _cancel.Token;
         _lastOpenReusedList = false;
 
+        // 45s 内存清理只断开非首屏图标的内存引用，磁盘 PNG 仍在；显示前并行读回，首帧就摆满。
+        async Task RestoreCachedIcons(IReadOnlyList<LaunchpadEntry> entries)
+        {
+            try { await Task.Run(() => LaunchpadModel.FillCachedIcons(entries, token)); }
+            catch (Exception ex) { Log.Error(ex, "Restoring cached launchpad icons"); }
+        }
+
         // 先复用上次已带图标的条目：首帧同步把图标填好，零空图；后台再刷新图标与扫描列表。
         var warm = LaunchpadModel.LoadWarm();
         if (warm is { Count: > 0 } && !token.IsCancellationRequested)
@@ -846,6 +857,8 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {warm.Count} warm apps");
             _all = warm;
             _scanning = false;
+            await RestoreCachedIcons(warm);
+            if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(warm)) ApplyFilter();
             ShowLaunchpad();
             LoadIcons(token);
@@ -860,6 +873,8 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {cached.Count} cached apps");
             _all = cached;
             _scanning = false;
+            await RestoreCachedIcons(cached);
+            if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(cached)) ApplyFilter();
             ShowLaunchpad();
             LoadIcons(token);
@@ -975,6 +990,8 @@ internal sealed class LaunchpadWindow : Window
             if (changed)
             {
                 Log.Info($"Launchpad: refreshed from scan ({_all.Count} -> {scanned.Count})");
+                await Task.Run(() => LaunchpadModel.FillCachedIcons(scanned, token));
+                if (token.IsCancellationRequested || _closing) return;
                 // 把已有图标和分类按 Shortcut 带过去：列表变了也不用先空一帧再补图。
                 var previous = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var old in _all) previous[old.Shortcut] = old;

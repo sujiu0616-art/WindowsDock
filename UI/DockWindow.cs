@@ -821,6 +821,7 @@ internal sealed class DockWindow : Window
         // 启动台铺满整屏时 Dock 让位（macOS 的启动台会盖住 Dock），关掉再露出来。
         LaunchpadWindow.OpenChanged += OnLaunchpadOpenChanged;
         ReconcileMusicIsland();
+        IconPrewarm.ScheduleAfterStartup(Dispatcher);
     }
 
     /// <summary>开机自启时"从下往上滑出"的时长（日常打开 Dock 没有任何动画）。</summary>

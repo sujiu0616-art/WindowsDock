@@ -662,39 +662,78 @@ internal static class LaunchpadModel
     ///   3. 每解出一个就回调，界面不必等全部完成。
     /// 目标解析完会顺手定一遍分类，然后回调 <paramref name="classified"/> 一次（界面按分类重新分组）。
     /// </summary>
-    public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token,
-        Action? classified = null)
+    /// <summary>缓存里读出来的条目没有 Target，这里现解析一条 —— 否则 hint 会退化成 .lnk 文件名，
+    /// 白底名单（chrome / msedge / code …）全匹配不上，启动台和 Dock 就会长得不一样。</summary>
+    static void ResolveTargets(IReadOnlyList<LaunchpadEntry> entries, CancellationToken token)
     {
-        // 缓存里读出来的条目没有 Target，这里现解析一条 —— 否则 hint 会退化成 .lnk 文件名，
-        // 白底名单（chrome / msedge / code …）全匹配不上，启动台和 Dock 就会长得不一样。
-        using (var targets = new ShortcutTargets())
+        using var targets = new ShortcutTargets();
+        foreach (var entry in entries)
         {
-            foreach (var entry in entries)
+            if (token.IsCancellationRequested) return;
+            if (entry.IsWebApp || !string.IsNullOrEmpty(entry.Target)) continue;
+            try
             {
-                if (token.IsCancellationRequested) return;
-                if (entry.IsWebApp || !string.IsNullOrEmpty(entry.Target)) continue;
+                entry.Target = entry.IsShellItem ? entry.Shortcut : targets.Target(entry.Shortcut);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, $"Resolving the target of {entry.Shortcut}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 打开启动台前同步把磁盘 PNG 里已有的图标一次性填到条目上（只查缓存、零 shell COM、不写盘）。
+    /// 这样首帧就能摆满图标，不再"先空 57 格再逐张补"；未命中的留给 <see cref="LoadIcons"/> 异步解图。
+    /// </summary>
+    public static void FillCachedIcons(IReadOnlyList<LaunchpadEntry> entries, CancellationToken token)
+    {
+        long started = Environment.TickCount64;
+        ResolveTargets(entries, token);
+        if (token.IsCancellationRequested) return;
+        var config = DockConfig.LoadOrCreate();
+        int restored = 0;
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 6 };
+        try
+        {
+            Parallel.ForEach(entries, options, entry =>
+            {
+                if (token.IsCancellationRequested || entry.Icon is not null) return;
                 try
                 {
-                    entry.Target = entry.IsShellItem ? entry.Shortcut : targets.Target(entry.Shortcut);
+                    entry.Icon = ResolveIcon(entry, config, diskOnly: true);
+                    if (entry.Icon is not null) Interlocked.Increment(ref restored);
                 }
                 catch (Exception ex)
                 {
-                    Log.Error(ex, $"Resolving the target of {entry.Shortcut}");
+                    Log.Error(ex, $"Restoring cached icon of {entry.Shortcut}");
                 }
-            }
+            });
         }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Restoring cached launchpad icons");
+        }
+        Log.Info($"Launchpad: {restored}/{entries.Count} icons restored from disk in {Environment.TickCount64 - started}ms");
+    }
 
-        // 已经有图标的 warm 条目不再重解、也不逐张回调 Dispatcher（首帧 UI 已经用了 entry.Icon）；
-        // 改图标设置走 ReloadIcon 显式刷新。只给缺图标的条目读配置、分类、解图。
-        if (entries.All(e => e.Icon is not null)) return;
+    public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token,
+        Action? classified = null)
+    {
+        ResolveTargets(entries, token);
+        if (token.IsCancellationRequested) return;
 
-        // 配置读一次：每条图标要按它的图标设置加工（应用设置 / 固定项的旧字段 / 自定义图标文件）。
-        var config = DockConfig.LoadOrCreate();
         // 分类要按解析出来的目标判（exe 名、AUMID），所以放在目标解析之后；读一次系统注册表，很快。
-        // 单独 try：分类失败不该连带图标也不出。
+        // 即使图标已经全部到位（首帧同步读盘填好）也必须分类，否则所有条目会掉进"其他"段。
+        var config = DockConfig.LoadOrCreate();
         try { AppCategories.Assign(entries, config); }
         catch (Exception ex) { Log.Error(ex, "Classifying the Launchpad apps"); }
         if (token.IsCancellationRequested) return;
+
+        // 已经有图标的 warm 条目不再重解、也不逐张回调 Dispatcher（首帧 UI 已经用了 entry.Icon）；
+        // 改图标设置走 ReloadIcon 显式刷新。只给缺图标的条目解图。
+        if (entries.All(e => e.Icon is not null)) return;
+
         classified?.Invoke();
         var options = new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = token };
         try
@@ -751,15 +790,27 @@ internal static class LaunchpadModel
     /// 两个地方显示同一个应用，长得一样才不奇怪；启动台只读配置，不动 Dock 的固定项。
     /// </summary>
     /// <remarks>只读 <paramref name="entry"/> 已解析好的 Target，不碰 COM —— 会在多线程里被并发调用。</remarks>
-    internal static ImageSource? AdjustIcon(LaunchpadEntry entry, DockConfig config)
+    internal static ImageSource? AdjustIcon(LaunchpadEntry entry, DockConfig config) =>
+        ResolveIcon(entry, config, diskOnly: false);
+
+    static ImageSource? ResolveIcon(LaunchpadEntry entry, DockConfig config, bool diskOnly)
     {
         if (entry.IsWebApp)
         {
             string url = entry.WebUrl!;
             string path = !string.IsNullOrWhiteSpace(entry.IconPath) ? entry.IconPath! : WebApps.IconPathFor(url);
-            if (!System.IO.File.Exists(path)) path = WebApps.EnsureIcon(entry.Name, url);
-            if (!string.IsNullOrWhiteSpace(path) && Icons.FromFile(path, "raw", IconSize) is { } webIcon) return webIcon;
-            return Icons.FromFile(path, null, IconSize);
+            if (!System.IO.File.Exists(path))
+            {
+                if (diskOnly) return null;
+                path = WebApps.EnsureIcon(entry.Name, url);
+            }
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (diskOnly) return Icons.FromFileCached(path, "raw", IconSize) ?? Icons.FromFileCached(path, null, IconSize);
+                if (Icons.FromFile(path, "raw", IconSize) is { } webIcon) return webIcon;
+                return Icons.FromFile(path, null, IconSize);
+            }
+            return null;
         }
         // 打包应用的 Shortcut 本身就是解析名，就是它自己的"目标"；只有 .lnk 才需要解一次。
         if (string.IsNullOrEmpty(entry.Target))
@@ -768,8 +819,11 @@ internal static class LaunchpadModel
         var icon = config.AppOverrideFor(entry.Shortcut);
         var style = icon?.IconStyle ?? pinned?.IconStyle;
         var iconPath = icon?.IconPath ?? pinned?.IconPath;
-        if (!string.IsNullOrWhiteSpace(iconPath) && Icons.FromFile(iconPath, style, IconSize) is { } custom)
-            return custom;
+        if (!string.IsNullOrWhiteSpace(iconPath))
+        {
+            if (diskOnly) return Icons.FromFileCached(iconPath, style, IconSize);
+            if (Icons.FromFile(iconPath, style, IconSize) is { } custom) return custom;
+        }
         // 走 Icons 的三层缓存（内存 / 磁盘 / 现解）；hint 用解析出来的目标，白底名单才匹配得上。
         // 打包/AppsFolder 条目如果和某个固定项是同一个应用（如 FilmCraft 的 shell 条目 vs 固定 exe），
         // 用固定项的 exe 目标取图：和 Dock 完全同一份源图，不会一边 exe 资源图标、一边 AppsFolder 图标。
@@ -777,7 +831,9 @@ internal static class LaunchpadModel
         if (entry.IsShellItem && pinned is not null && pinned.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(pinned.Target, entry.Shortcut, StringComparison.OrdinalIgnoreCase))
             target = pinned.Target;
-        return Icons.For(target, style, IconSize, entry.Target ?? entry.Shortcut);
+        return diskOnly
+            ? Icons.ForCached(target, style, IconSize, entry.Target ?? entry.Shortcut)
+            : Icons.For(target, style, IconSize, entry.Target ?? entry.Shortcut);
     }
 
     /// <summary>启动：交给 Launcher（它负责 shell: 路径、出错记日志），和 Dock 上的图标走同一条路。</summary>

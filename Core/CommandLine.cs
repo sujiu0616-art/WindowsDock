@@ -62,6 +62,9 @@ internal static class CommandLine
             case "--icon-preview":
                 // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
                 return IconPreview.Run(args.Skip(1).ToList());
+            case "--prewarm-icons":
+                // 独立子进程增量补启动台图标的磁盘缓存，跑完即退（见 Core/IconPrewarm.cs）
+                return IconPrewarm.Run();
             case "--export-icon-library":
                 // 调 IconArt / 默认图标样式后重新导出内置图标库（见 Core/IconLibrary.cs）
                 return IconLibrary.Export(args.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "WindowsDock-icon-library")) == 0 ? 0 : 1;

@@ -13,8 +13,16 @@ namespace WindowsDock.Core;
 /// </summary>
 internal static class IconCache
 {
-    /// <summary>超过这个数量就按最早访问时间清掉一批 —— 128 px 的 PNG 一张 20~40 KB，别无限长。</summary>
-    const int MaxFiles = 400;
+    /// <summary>
+    /// 超过这个数量才按最久未访问清掉一批。启动台 90+ 应用叠加 Dock 图标、不同样式/尺寸/主题与
+    /// 程序更新后的时间戳变体，轻易就上百张；一张 128 px PNG 实测约 12 KB，1600 张也不过 ~20 MB，
+    /// 足够把用户装过的软件图标长期留在磁盘上（用户："把图标长期存到磁盘里，以后每次都秒出"）。
+    /// </summary>
+    const int MaxFiles = 1600;
+
+    /// <summary>Trim 要列目录排序，并发解图时别每存一张都做一次，10 秒内最多一次。</summary>
+    static readonly object _trimGate = new();
+    static DateTime _lastTrimUtc;
 
     /// <summary>
     /// 图标加工规则的版本号，进缓存键。改了 <see cref="IconArt"/> 的底板规则 / 尺寸算法就 +1，
@@ -37,6 +45,8 @@ internal static class IconCache
             image.UriSource = new Uri(path, UriKind.Absolute);
             image.EndInit();
             image.Freeze();
+            // NTFS 默认关闭自动 LastAccessTime 更新；显式刷新，Trim 才能真的按最近使用淘汰。
+            try { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); } catch (Exception) { /* 只读文件系统等，忽略 */ }
             return image;
         }
         catch (Exception ex)
@@ -106,14 +116,23 @@ internal static class IconCache
         return Path.Combine(Folder, hash.ToString("x8") + ".png");
     }
 
-    /// <summary>数量超限就删掉最久没被访问的那一批（按最后访问时间，不看写入顺序）。</summary>
+    /// <summary>数量超限就删掉最久没被访问的那一批，并留 32 张余量避免卡在边界反复删。</summary>
     static void Trim()
     {
         try
         {
+            lock (_trimGate)
+            {
+                var now = DateTime.UtcNow;
+                if (now - _lastTrimUtc < TimeSpan.FromSeconds(10)) return;
+                _lastTrimUtc = now;
+            }
             var files = new DirectoryInfo(Folder).GetFiles("*.png");
             if (files.Length <= MaxFiles) return;
-            foreach (var file in files.OrderBy(f => f.LastAccessTimeUtc).Take(files.Length - MaxFiles))
+            int drop = files.Length - MaxFiles + 32;
+            foreach (var file in files
+                         .OrderBy(f => f.LastAccessTimeUtc > f.LastWriteTimeUtc ? f.LastAccessTimeUtc : f.LastWriteTimeUtc)
+                         .Take(drop))
                 file.Delete();
         }
         catch (Exception ex)

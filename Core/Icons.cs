@@ -72,6 +72,36 @@ internal static class Icons
     }
 
     /// <summary>
+    /// 只查已有缓存（内存 LRU → 内置图标库 → 磁盘 PNG），绝不碰 shell COM、也不写盘。
+    /// 启动台开窗口前用它在后台并行把 90 多张图标一次填进首帧，避免"先空白再逐张补"；
+    /// 没缓存的条目返回 null，交给 <see cref="For"/> 异步慢慢解。
+    /// </summary>
+    public static ImageSource? ForCached(string target, string? style = null, int size = 0, string? hint = null)
+    {
+        if (string.IsNullOrEmpty(target)) return null;
+        if (size <= 0) size = ShellItems.IconPixels;
+        hint ??= target;
+        bool dark = Theme.IsDark;
+        string key = Key(target, style, size, dark);
+        if (Cache.TryGet(key, out var cached)) return cached;
+        if (IconLibrary.For(target, hint, style, dark) is { } builtIn) return builtIn;
+        return IconCache.Load(key);
+    }
+
+    /// <summary><see cref="FromFile"/> 的只查缓存版本（自定义图标 / 网页应用图标）。</summary>
+    public static ImageSource? FromFileCached(string path, string? style = null, int size = 0)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (size <= 0) size = ShellItems.IconPixels;
+        string full;
+        try { full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))); }
+        catch { return null; }
+        if (!File.Exists(full)) return null;
+        string key = "file:" + Key(full, style, size, Theme.IsDark);
+        return Cache.TryGet(key, out var hit) ? hit : IconCache.Load(key);
+    }
+
+    /// <summary>
     /// 只丢掉这一条目标的缓存（改了它的样式 / 图标文件后重解）—— 别整份清空，
     /// 那会把另外 80 多个图标一起作废，下次打开启动台又得全部重解。
     /// </summary>
