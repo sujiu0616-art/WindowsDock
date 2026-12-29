@@ -12,7 +12,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <StartupObject>WindowsDock.Program</StartupObject>
     <SatelliteResourceLanguages>it;en</SatelliteResourceLanguages>
-    <Version>2.0.2</Version>
+    <Version>2.0.3</Version>
     <ApplicationIcon>WindowsDock.ico</ApplicationIcon>
     <Product>Windows dock</Product>
     <Company>sujiu0616-art</Company>

@@ -76,7 +76,7 @@
 
 ### 安装步骤
 
-1. 前往 [**GitHub Releases**](https://github.com/sujiu0616-art/WindowsDock/releases/latest) 下载最新的安装包（当前为 `WindowsDock-Setup-2.0.2.exe`）。
+1. 前往 [**GitHub Releases**](https://github.com/sujiu0616-art/WindowsDock/releases/latest) 下载最新的安装包（当前为 `WindowsDock-Setup-2.0.3.exe`）。
 2. 双击运行安装包：采用**每用户安装模式**，**无需管理员权限**，默认安装至 `%LOCALAPPDATA%\Programs\WindowsDock`；默认勾选「开机时自动启动 Windows dock」，可按需取消。
 3. 后续可在 **设置 → 关于** 中随时**检查并一键自动更新**。
 4. **从旧版 MacDock（1.x）免卸载升级**：直接运行安装包即可，**无需手动卸载旧版**。安装程序会自动迁移原配置、固定项、常用统计与图标缓存到 `%APPDATA%\WindowsDock`（不覆盖已有新版配置，原目录保留作备份），并在后台退出和移除旧版 MacDock、自动纠正在线更新传来的旧安装路径，避免自启、快捷方式与运行进程重复。也可在旧版「设置 → 关于」中通过在线更新直接升级。

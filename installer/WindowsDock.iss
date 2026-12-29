@@ -11,7 +11,7 @@
 #define AppName "Windows dock"
 #define AppDirName "WindowsDock"
 #ifndef AppVersion
-  #define AppVersion "2.0.2"
+  #define AppVersion "2.0.3"
 #endif
 #define AppPublisher "sujiu0616-art"
 #define AppExe "WindowsDock.exe"
