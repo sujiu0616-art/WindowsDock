@@ -40,7 +40,6 @@ internal sealed class LaunchpadWindow : Window
     /// 用户 2026-12-28："滚动很不丝滑优雅"——固定时长的 ease-out 每来一格就重启一次会顿，改成逐帧指数逼近后
     /// 持续滚动速度自然衔接，停下时收尾柔和，不会突然刹住。
     /// </summary>
-    const double ScrollTauSeconds = 0.045;
     /// <summary>滚轮一格（Delta 120）滚过的距离（DIU）。</summary>
     const double WheelStep = 60;
     static readonly FontFamily Font = Typo.Ui;
@@ -151,7 +150,7 @@ internal sealed class LaunchpadWindow : Window
     readonly HashSet<AppCategory> _expandedCategories = [];
     ScrollViewer? _scroll;
     // 平滑滚动：滚轮/键盘/自动滚进视野都走这里。目标累积，动画只把「当前真实偏移」追向目标。
-    double _scrollTarget;
+    readonly SmoothScrollMotion _scrollMotion = new();
     long _scrollLastTick;
     bool _scrollAnimating;
     PopMenu? _menu;
@@ -1121,8 +1120,10 @@ internal sealed class LaunchpadWindow : Window
     }
 
     /// <summary>抓屏 → 投影窗 → 面板窗，然后钉回置顶带最上面。</summary>
-    void ShowLaunchpad()
+    async void ShowLaunchpad()
     {
+        using var timing = PerfTrace.Measure("launchpad.show");
+        var token = _cancel.Token;
         SetOpenNotified(true);
 
         try
@@ -1130,8 +1131,12 @@ internal sealed class LaunchpadWindow : Window
             var rect = PanelRect();
             // 抓屏必须在窗口显示之前：窗口一上屏，抓到的就是面板自己的玻璃底。
             var capture = System.Diagnostics.Stopwatch.StartNew();
-            try { SetFrost(CaptureFrost(rect)); }
+            System.Windows.Media.Imaging.BitmapSource? raw = null;
+            try { raw = await CaptureFrost(rect, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception ex) { Log.Error(ex, "Preparing the launchpad backdrop"); }
+            if (token.IsCancellationRequested || _closing) return;
+            SetFrost(null);
             capture.Stop();
             _shadow.Show();   // 投影窗先出句柄，面板要挂在它上面（复用时也是重新 Show）
             Show();
@@ -1142,6 +1147,7 @@ internal sealed class LaunchpadWindow : Window
             UpdateThumb();
             UpdateListFade();
             FocusSearch();
+            if (raw is not null) _ = FinishFrostAsync(raw, token);
             Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, list {(_lastOpenReusedList ? "reused" : "rebuilt")}, process {Environment.TickCount64 - _startedAt}ms)");
         }
         catch (Exception ex)
@@ -1155,15 +1161,27 @@ internal sealed class LaunchpadWindow : Window
     /// 抓面板那块屏幕模糊成玻璃底。BitBlt 偶尔会直接失败（实测在杀软弹提示的同一瞬间出现过一次，
     /// 1 毫秒就返回 null），没有玻璃底面板会变成一层透明色片、后面的字看得一清二楚，所以失败了隔一拍再试。
     /// </summary>
-    static ImageSource? CaptureFrost(RECT rect)
+    static async Task<System.Windows.Media.Imaging.BitmapSource?> CaptureFrost(RECT rect, CancellationToken token)
     {
         for (int attempt = 1; attempt <= 3; attempt++)
         {
-            if (attempt > 1) System.Threading.Thread.Sleep(40);
-            if (ScreenFrost.Capture(rect, divisor: 6, blurRadius: 46) is { } frost) return frost;
+            if (attempt > 1) await Task.Delay(40, token);
+            if (token.IsCancellationRequested) return null;
+            if (ScreenFrost.Capture(rect, divisor: 6) is { } frost) return frost;
             Log.Info($"Launchpad: screen capture returned nothing (attempt {attempt})");
         }
         return null;
+    }
+
+    async Task FinishFrostAsync(System.Windows.Media.Imaging.BitmapSource raw, CancellationToken token)
+    {
+        try
+        {
+            var blurred = await Task.Run(() => ScreenFrost.Blur(raw, 46), token);
+            if (!token.IsCancellationRequested && !_closing && IsVisible) SetFrost(blurred);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Error(ex, "Preparing the launchpad blur"); }
     }
 
     void SetFrost(ImageSource? blurred)
@@ -1556,8 +1574,8 @@ internal sealed class LaunchpadWindow : Window
     // ───────────────────────── 滚动 ─────────────────────────
 
     /// <summary>
-    /// 滚到 <paramref name="target"/>（夹在可滚范围内）；<paramref name="smooth"/> 时交给指数平滑逐帧追过去。
-    /// 滚轮连续滚动时只更新 <see cref="_scrollTarget"/>（已在跑就不重启），速度自然衔接、不丢格、不顿挫；
+    /// 滚到 <paramref name="target"/>（夹在可滚范围内）；平滑位置独立于 ScrollViewer 的布局更新。
+    /// 连续滚动只调整目标，已在运行的动画从当前计算位置衔接。
     /// 瞬时定位（重建后回顶、恢复位置）走非平滑路径一步到位。
     /// </summary>
     void ScrollTo(double target, bool smooth)
@@ -1565,48 +1583,41 @@ internal sealed class LaunchpadWindow : Window
         if (_scroll is null) return;
         target = Math.Clamp(target, 0, Math.Max(0, _scroll.ScrollableHeight));
         double current = _scroll.VerticalOffset;
-        if (!smooth || ScrollTauSeconds <= 0 || Math.Abs(target - current) < 0.5)
+        double position = _scrollAnimating ? _scrollMotion.Position : current;
+        if (!smooth || Math.Abs(target - position) < 0.35)
         {
             StopScrollAnimation();
-            _scrollTarget = target;
+            _scrollMotion.Reset(target);
             _scroll.ScrollToVerticalOffset(target);
             return;
         }
-        _scrollTarget = target;
+        _scrollMotion.SetTarget(current, target, _scroll.ScrollableHeight);
         if (_scrollAnimating) return;
-        _scrollLastTick = Environment.TickCount64;
+        _scrollLastTick = System.Diagnostics.Stopwatch.GetTimestamp();
         _scrollAnimating = true;
         SetScrolling(true);
         // 挂在 CompositionTarget.Rendering（每帧渲染前）而不是计时器：步进和屏幕刷新对齐，不抖
         CompositionTarget.Rendering += OnScrollFrame;
     }
 
-    void StopScrollAnimation()
+    void StopScrollAnimation(bool resetPosition = true)
     {
         if (!_scrollAnimating) return;
         CompositionTarget.Rendering -= OnScrollFrame;
         _scrollAnimating = false;
-        _scrollTarget = _scroll is null ? _scrollTarget : _scroll.VerticalOffset;
+        if (resetPosition) _scrollMotion.Reset(_scroll?.VerticalOffset ?? _scrollMotion.Position);
         SetScrolling(false);
     }
 
     void OnScrollFrame(object? sender, EventArgs e)
     {
         if (_scroll is null) { StopScrollAnimation(); return; }
-        long now = Environment.TickCount64;
-        double dt = Math.Clamp((now - _scrollLastTick) / 1000.0, 0.001, 0.05);
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = System.Diagnostics.Stopwatch.GetElapsedTime(_scrollLastTick, now).TotalSeconds;
         _scrollLastTick = now;
-        double current = _scroll.VerticalOffset;
-        double remaining = _scrollTarget - current;
-        if (Math.Abs(remaining) < 0.35)
-        {
-            _scroll.ScrollToVerticalOffset(_scrollTarget);
-            StopScrollAnimation();
-            return;
-        }
-        // 指数平滑：帧率无关，连续滚轮只改目标，速度不会被打断
-        double k = 1 - Math.Exp(-dt / ScrollTauSeconds);
-        _scroll.ScrollToVerticalOffset(current + remaining * k);
+        double position = _scrollMotion.Step(dt, _scroll.ScrollableHeight);
+        _scroll.ScrollToVerticalOffset(position);
+        if (!_scrollMotion.Active) StopScrollAnimation(resetPosition: false);
     }
 
     /// <summary>滚动中图标用线性插值（Fant 重采样在软件渲染下每帧要多花十几毫秒），停下再换回高质量。</summary>
@@ -1995,7 +2006,7 @@ internal sealed class LaunchpadWindow : Window
         if (e.Delta == 0 || _scroll is null) return;
         // 不用 ScrollViewer 自己的滚轮（一下跳 48px，触控板会一格一格顿）：按滚量连续滚，带一小段过渡。
         // 正在平滑滚动时在「累积目标」上继续加，而不是在中途位置上加 —— 否则快速滚会丢格（2026-12-28）。
-        double baseOffset = _scrollAnimating ? _scrollTarget : _scroll.VerticalOffset;
+        double baseOffset = _scrollAnimating ? _scrollMotion.Target : _scroll.VerticalOffset;
         ScrollTo(baseOffset - e.Delta / 120.0 * WheelStep, smooth: true);
         e.Handled = true;
     }
@@ -2200,12 +2211,37 @@ internal sealed class LaunchpadWindow : Window
             Root.Children.Add(stack);
             Root.MouseEnter += (_, _) => owner.SetHover(ResultIndex);
             Root.MouseLeave += (_, _) => owner.SetHover(-1);
-            // 单击即打开（用户 2026-12-30："启动台单击要可以点开"，覆盖 12-28 的双击口径）
+            // 文件磁贴在松开时打开，移动超过系统阈值则开始向外拖放。
             Root.MouseLeftButtonDown += (_, args) =>
             {
                 args.Handled = true;
-                owner.Launch(entry);
+                if (!entry.IsDesktopFile) { owner.Launch(entry); return; }
+                _filePress = args.GetPosition(Root);
+                Root.CaptureMouse();
             };
+            Root.MouseMove += (_, args) =>
+            {
+                if (_filePress is not { } start || args.LeftButton != MouseButtonState.Pressed) return;
+                if (!DesktopFileDrag.ExceedsThreshold(start, args.GetPosition(Root),
+                    SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance)) return;
+                _filePress = null;
+                Root.ReleaseMouseCapture();
+                var data = DesktopFileDrag.CreateData(entry);
+                if (data is null) return;
+                try { DragDrop.DoDragDrop(Root, data, DragDropEffects.Copy); }
+                catch (Exception ex) { Log.Error(ex, "Dragging a desktop file"); }
+            };
+            Root.MouseLeftButtonUp += (_, args) =>
+            {
+                if (_filePress is null) return;
+                _filePress = null;
+                var point = args.GetPosition(Root);
+                bool inside = point.X >= 0 && point.Y >= 0 && point.X < Root.ActualWidth && point.Y < Root.ActualHeight;
+                Root.ReleaseMouseCapture();
+                args.Handled = true;
+                if (inside) owner.Launch(entry);
+            };
+            Root.LostMouseCapture += (_, _) => _filePress = null;
             Root.MouseRightButtonUp += (_, args) =>
             {
                 args.Handled = true;
@@ -2219,6 +2255,8 @@ internal sealed class LaunchpadWindow : Window
         }
 
         public LaunchpadEntry Entry { get; }
+
+        Point? _filePress;
 
         /// <summary>这个格子在 <see cref="_results"/> 里的序号（同一应用出现在多段时，每格一个序号）。</summary>
         public int ResultIndex { get; }

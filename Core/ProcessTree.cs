@@ -50,10 +50,8 @@ internal sealed class ProcessTree
         bool byName = !hasRoots && !string.IsNullOrEmpty(rootExeName);
         if (!hasRoots && !byName) return false;
         uint cur = pid;
-        var seen = new HashSet<uint>();
         for (int depth = 0; depth < 64 && cur != 0; depth++)
         {
-            if (!seen.Add(cur)) return false;
             if (hasRoots && roots!.Contains(cur)) return true;
             if (!_nodes.TryGetValue(cur, out var node)) return false;
             if (byName && string.Equals(node.ExeName, rootExeName, StringComparison.OrdinalIgnoreCase))
@@ -69,8 +67,13 @@ internal sealed class ProcessTree
     public bool IsAlive(IReadOnlySet<uint>? roots, string? rootExeName)
     {
         if (roots is not { Count: > 0 } && string.IsNullOrEmpty(rootExeName)) return false;
-        foreach (uint pid in _nodes.Keys)
-            if (Matches(pid, roots, rootExeName)) return true;
+        bool hasRoots = roots is { Count: > 0 };
+        foreach (var (pid, node) in _nodes)
+        {
+            // 有后代存活时，快照中至少有根本身或直接挂在根下的进程。
+            if (hasRoots && (roots!.Contains(pid) || node.ParentPid != 0 && roots.Contains(node.ParentPid))) return true;
+            if (!hasRoots && string.Equals(node.ExeName, rootExeName, StringComparison.OrdinalIgnoreCase)) return true;
+        }
         return false;
     }
 

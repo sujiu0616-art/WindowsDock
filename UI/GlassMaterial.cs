@@ -208,6 +208,7 @@ internal sealed class GlassMaterial
             GlassMonitor.Note($"{_name} capture-start region={region.Left},{region.Top},{w}x{h} plate={_plate.Left},{_plate.Top},{_plate.Width}x{_plate.Height} radius={_radius} gen={gen}");
         Task.Run(() =>
         {
+            using var timing = PerfTrace.Measure("glass.capture");
             byte[]? raw = null, soft = null, rim = null, scratch = null, thumb = null;
             bool ok = false;
             (double R, double G, double B) mean = default, topMean = default;
@@ -220,13 +221,18 @@ internal sealed class GlassMaterial
                 rim = BufferCache.Rent(bytes);
                 scratch = BufferCache.Rent(bytes);
                 thumb = BufferCache.Rent(thumbBytes);
-                if (BackdropSample.CapturePixels(region, true, raw))
+                bool captured;
+                using (PerfTrace.Measure("glass.acquire")) captured = BackdropSample.CapturePixels(region, true, raw);
+                if (captured)
                 {
                     var source = raw.AsSpan(0, bytes);
-                    LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
-                    // 模糊层在 1/4 缩略图上计算（半径减半），视觉等价而内存与模糊耗时均降 75%
-                    LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
-                    LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
+                    using (PerfTrace.Measure("glass.blur"))
+                    {
+                        LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
+                        // 模糊层在 1/4 缩略图上计算，边缘层保留全分辨率。
+                        LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
+                        LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
+                    }
                     var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
                         plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);
                     mean = LiquidGlass.PlateMean(source, w, h, localPlate);
@@ -310,16 +316,16 @@ internal sealed class GlassMaterial
         int gen = _generation;
         Task.Run(() =>
         {
+            using var timing = PerfTrace.Measure("glass.probe");
             double score = 0;
             bool ok = false;
-            (double R, double G, double B) ring = default;
-            try { (score, ok, ring) = probe.Compare(region, plate, masks, resync); }
+            try { (score, ok) = probe.Compare(region, plate, masks, resync); }
             catch (Exception ex) { Log.Error(ex, $"{_name}: probing the backdrop"); }
-            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(probe, gen, score, ok, ring));
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(probe, gen, score, ok));
         });
     }
 
-    void Probed(ProbeState probe, int gen, double score, bool ok, (double R, double G, double B) ring)
+    void Probed(ProbeState probe, int gen, double score, bool ok)
     {
         _probing = false;
         if (!ReferenceEquals(probe, _probe)) probe.Dispose();
@@ -352,6 +358,7 @@ internal sealed class GlassMaterial
     /// <summary>用现有原始像素按板此刻的矩形重画。没有副本、或板露出的部分盖不住时返回 false。</summary>
     bool Render()
     {
+        using var timing = PerfTrace.Measure("glass.render");
         if (_soft is null || _rim is null || _plate.Width <= 0 || _plate.Height <= 0) return false;
         var monitor = MonitorOf(_plate);
         var vis = Intersect(_plate, monitor);
@@ -461,13 +468,13 @@ internal sealed class GlassMaterial
         public void Reset() { BufferCache.Return(_lastThumb); _lastThumb = null; _region = default; }
         public void Dispose() => Reset();
 
-        /// <summary>截一张和上一张比，返回（变化量, 是否截成功, 板外一圈平均色）；<paramref name="resync"/> 为 true（或区域换了）只记基线、返回 0。</summary>
-        public (double Score, bool Ok, (double R, double G, double B) Ring) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
+        /// <summary>截一张和上一张比；区域变化或 resync 时只记基线。</summary>
+        public (double Score, bool Ok) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
         {
             int w = region.Width, h = region.Height;
             int bytes = w * h * 4;
             int thumbBytes = LiquidGlass.ThumbBytes(w, h);
-            if (bytes <= 0 || thumbBytes <= 0) { Reset(); return (0, false, default); }
+            if (bytes <= 0 || thumbBytes <= 0) { Reset(); return (0, false); }
             bool fresh = resync || _lastThumb is null || !_region.Equals(region) || _lastThumb.Length < thumbBytes;
             _region = region;
             if (_lastThumb is null || _lastThumb.Length < thumbBytes)
@@ -480,15 +487,14 @@ internal sealed class GlassMaterial
             byte[]? nowThumb = BufferCache.Rent(thumbBytes);
             try
             {
-                if (!BackdropSample.CapturePixels(region, false, now)) return (0, false, default);
+                if (!BackdropSample.CapturePixels(region, false, now)) return (0, false);
                 var local = new RECT(plate.Left - region.Left, plate.Top - region.Top, plate.Right - region.Left, plate.Bottom - region.Top);
-                var ring = LiquidGlass.RingMean(now, w, h, local);
                 LiquidGlass.Downsample2x(now.AsSpan(0, bytes), w, h, nowThumb.AsSpan(0, thumbBytes));
                 double score = 0;
                 if (!fresh)
                     score = LiquidGlass.ChangeScoreHalf(_lastThumb.AsSpan(0, thumbBytes), nowThumb.AsSpan(0, thumbBytes), w, h, local, masks);
                 (_lastThumb, nowThumb) = (nowThumb, _lastThumb);
-                return (score, true, ring);
+                return (score, true);
             }
             finally
             {

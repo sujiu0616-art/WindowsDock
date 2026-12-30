@@ -370,6 +370,9 @@ internal sealed class DockConfig
     /// <paramref name="mutate"/> 返回 true 表示需要写盘；返回 false 表示无需修改（若加载时跑了迁移仍会自动保存迁移结果）。
     /// 返回 true 表示已落盘（或无需写盘）；返回 false 表示锁超时、原文件被占用/无权限读取或写盘失败，原文件保持不动。
     /// </summary>
+    internal static bool TrySaveSettings(DockSettings settings, TimeSpan? timeout = null) =>
+        TryUpdate(config => { config.Settings.CopyFrom(settings); return true; }, timeout);
+
     internal static bool TryUpdate(Func<DockConfig, bool> mutate, TimeSpan? timeout = null)
     {
         Mutex? gate = AcquireConfigLockQuietly(timeout ?? TimeSpan.FromSeconds(5));

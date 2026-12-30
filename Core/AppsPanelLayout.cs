@@ -137,10 +137,6 @@ internal readonly record struct AppsPanelLayout(double IconSize, int Columns, do
     public double ListTop => HeaderHeight;
     public double ListHeight => Height - ListTop;
 
-    /// <summary>列表里一屏放得下几段。</summary>
-    public int SectionsVisible() =>
-        Math.Max(1, (int)Math.Floor((ListHeight - ListTopPad) / SectionHeight + 1e-3));
-
     /// <summary>按屏幕逻辑宽度在档位之间线性插值（两端之外取端点）。</summary>
     static (double Width, double Icon, int Columns) Interpolate(double screenWidth)
     {

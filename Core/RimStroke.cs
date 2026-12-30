@@ -34,7 +34,6 @@ internal static class RimStroke
     static readonly double WhiteRimLo = WhiteRimInk.Min(s => s.Shade);
     static readonly double WhiteRimHi = WhiteRimInk.Max(s => s.Shade);
 
-    static readonly ConcurrentDictionary<long, Pen> RoundPens = new();
     static readonly ConcurrentDictionary<long, Pen> FlatPens = new();
 
     /// <summary>外沿主描边线宽（DIU）：图标按边长比例，玻璃板按短边；最小 0.85 DIU 发丝线。</summary>
@@ -107,41 +106,6 @@ internal static class RimStroke
     {
         double angle = Math.Atan2((y - cy) / Math.Max(halfH, 1e-6), (x - cx) / Math.Max(halfW, 1e-6)) * 180 / Math.PI;
         return angle < 0 ? angle + 360 : angle;
-    }
-
-    /// <summary>
-    /// 图标描边：squircle 轮廓逐小段画圆头线，每段取中点角度的反差色（图标小，逐段开销可忽略）。
-    /// </summary>
-    public static void StrokeGradientRim(DrawingContext dc, Geometry shape, Rect bounds, double thickness, Func<double, Color> ink)
-    {
-        var path = shape.GetFlattenedPathGeometry(0.05, ToleranceType.Absolute);
-        double cx = bounds.X + bounds.Width / 2, cy = bounds.Y + bounds.Height / 2;
-        double hw = Math.Max(bounds.Width / 2, 1e-6), hh = Math.Max(bounds.Height / 2, 1e-6);
-        foreach (var figure in path.Figures)
-        {
-            var points = new List<Point> { figure.StartPoint };
-            foreach (var segment in figure.Segments)
-            {
-                if (segment is PolyLineSegment poly) points.AddRange(poly.Points);
-                else if (segment is LineSegment line) points.Add(line.Point);
-            }
-            if (figure.IsClosed) points.Add(figure.StartPoint);
-
-            double maxStep = Math.Max(0.75, thickness / 2);
-            for (int i = 0; i + 1 < points.Count; i++)
-            {
-                Point a = points[i], b = points[i + 1];
-                if (a == b) continue;
-                int steps = Math.Max(1, (int)Math.Ceiling((b - a).Length / maxStep));
-                for (int k = 0; k < steps; k++)
-                {
-                    Point p = a + (b - a) * ((double)k / steps);
-                    Point q = a + (b - a) * ((double)(k + 1) / steps);
-                    double angle = PerimeterAngle((p.X + q.X) / 2, (p.Y + q.Y) / 2, cx, cy, hw, hh);
-                    dc.DrawLine(Pen(RoundPens, ink(angle), thickness, round: true), p, q);
-                }
-            }
-        }
     }
 
     /// <summary>

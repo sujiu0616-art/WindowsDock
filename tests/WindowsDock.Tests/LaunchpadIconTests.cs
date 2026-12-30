@@ -19,10 +19,7 @@ public class LaunchpadIconTests
         var bounds = new RECT(0, 0, 2560, 1600);
         var work = new RECT(0, 0, 2560, 1560);
         var display = new Display(IntPtr.Zero, @"\\.\DISPLAY1", bounds, work, true, 1.5);
-        var layout = AppsPanelLayout.ForWorkArea(work.Width / 1.5, work.Height / 1.5, bounds.Width / 1.5);
-        int expected = Math.Clamp((int)Math.Ceiling(layout.Icon * 1.5), 24, 160);
-        Assert.Equal(expected, LaunchpadModel.IconPixelsFor(display));
-        Assert.InRange(expected, 60, 90);   // 明显小于旧的固定 128 px 解码
+        Assert.Equal(74, LaunchpadModel.IconPixelsFor(display));
     }
 
     static string Exe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
@@ -107,7 +104,7 @@ public class LaunchpadIconTests
     [Fact]
     public void A_custom_icon_file_wins_over_the_style()
     {
-        var file = Path.Combine(Path.GetTempPath(), "windowsdock-icon-test.png");
+        var file = Path.Combine(Path.GetTempPath(), $"windowsdock-icon-test-{Guid.NewGuid():N}.png");
         SaveTinyPng(file);
         try
         {

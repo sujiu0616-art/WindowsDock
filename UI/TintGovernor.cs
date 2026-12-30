@@ -15,7 +15,7 @@ internal sealed class TintGovernor
 
     public void Reset(int level) => _level = level;
 
-    public int Step(double backdropLuma, long nowMs)
+    public int Step(double backdropLuma)
     {
         int raw = GlassStyle.TintLevel(backdropLuma);
         if (Math.Abs(raw - _level) >= DeadbandLevels) _level = raw;

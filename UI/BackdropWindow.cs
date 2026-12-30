@@ -118,7 +118,7 @@ internal sealed class BackdropWindow : Window
     public void SetBackdrop(double r, double g, double b)
     {
         double luma = GlassStyle.BackdropLuma(r, g, b);
-        int lvl = _tintGovernor.Step(luma, Environment.TickCount64);
+        int lvl = _tintGovernor.Step(luma);
         if (GlassMonitor.Enabled)
             GlassMonitor.Note($"dock backdrop mean=({r:F1},{g:F1},{b:F1}) luma={luma:F3} gov={lvl} level={_tint.Level:F2} {GlassStyle.Diagnostic(lvl)}");
         _tint.MoveTo(lvl);

@@ -2,6 +2,7 @@ using WindowsDock.Core;
 
 namespace WindowsDock.Tests;
 
+[Collection("BufferPool")]
 public class BufferCacheTests
 {
     [Fact]
@@ -50,4 +51,28 @@ public class BufferCacheTests
         try { Assert.NotSame(first, second); }
         finally { BufferCache.Return(second); BufferCache.Trim(); }
     }
+
+    [Fact]
+    public void Pool_respects_the_total_budget_across_buckets()
+    {
+        BufferCache.Trim();
+        try
+        {
+            var buffers = Enumerable.Range(0, 11)
+                .Select(i => BufferCache.Rent(1024 * 1024 + i * 64 * 1024)).ToArray();
+            foreach (var buffer in buffers) BufferCache.Return(buffer);
+            int retainedBytes = 0;
+            foreach (var buffer in buffers)
+            {
+                var rented = BufferCache.Rent(buffer.Length);
+                if (ReferenceEquals(buffer, rented)) retainedBytes += buffer.Length;
+            }
+            Assert.InRange(retainedBytes, 1, 10 * 1024 * 1024);
+            Assert.True(retainedBytes < buffers.Sum(b => b.Length));
+        }
+        finally { BufferCache.Trim(); }
+    }
 }
+
+[CollectionDefinition("BufferPool", DisableParallelization = true)]
+public class BufferPoolCollection { }

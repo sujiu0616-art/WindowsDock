@@ -67,6 +67,7 @@ public class ConfigPersistenceTests : IDisposable
         var degraded = DockConfig.LoadOrCreate();
         Assert.True(degraded.IsDegradedUnsaved);
         Assert.False(DockConfig.TryUpdate(c => { c.Items.Clear(); return true; }));
+        Assert.False(DockConfig.TrySaveSettings(new DockSettings()));
         Assert.False(PinnedEntries.Pin([ExeInSystem32("notepad.exe")]) >= 0);
 
         hold.Dispose();
@@ -111,8 +112,9 @@ public class ConfigPersistenceTests : IDisposable
             return true;
         }));
 
-        // 模拟 DockWindow.ApplySettings 的增量写法：只改 Settings，不拿旧快照盖整份文件
-        Assert.True(DockConfig.TryUpdate(c => { c.Settings.IconSize = 64; c.Settings.MagnifiedSize = 80; return true; }));
+        // 使用设置窗口实际调用的保存入口，旧设置快照不能覆盖外部新增项。
+        var settings = new DockSettings { IconSize = 64, MagnifiedSize = 80 };
+        Assert.True(DockConfig.TrySaveSettings(settings));
 
         var loaded = DockConfig.LoadOrCreate();
         Assert.Contains(loaded.Items, i => i.Target == @"C:\external\new.exe");

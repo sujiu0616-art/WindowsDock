@@ -10,9 +10,9 @@ public class TintGovernorTests
     {
         var governor = new TintGovernor();
         governor.Reset(0);
-        Assert.Equal(12, governor.Step(1.0, 0));
-        Assert.Equal(0, governor.Step(0.0, 16));
-        Assert.Equal(12, governor.Step(1.0, 32));
+        Assert.Equal(12, governor.Step(1.0));
+        Assert.Equal(0, governor.Step(0.0));
+        Assert.Equal(12, governor.Step(1.0));
     }
 
     [Fact]
@@ -20,7 +20,7 @@ public class TintGovernorTests
     {
         var governor = new TintGovernor();
         governor.Reset(6);
-        Assert.Equal(6, governor.Step(0.56, 0));
-        Assert.Equal(6, governor.Step(0.56, 100));
+        Assert.Equal(6, governor.Step(0.56));
+        Assert.Equal(6, governor.Step(0.56));
     }
 }

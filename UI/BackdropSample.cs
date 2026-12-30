@@ -143,7 +143,8 @@ internal static class BackdropSample
         if (!FillDesktop(r, pixels)) return false;
         var spots = WindowList.Under(r);
         LivePool.Update(spots, r);
-        if (spots.Count > 0) LivePool.WaitFirstFrames(spots, 45);
+        if (spots.Count > 0)
+            using (PerfTrace.Measure("glass.first-frame-wait")) LivePool.WaitFirstFrames(spots, 45);
         for (int i = 0; i < spots.Count; i++)
         {
             var s = spots[i];

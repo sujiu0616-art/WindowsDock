@@ -327,28 +327,6 @@ internal static class LiquidGlass
     }
 
     /// <summary>
-    /// 板外一圈（板矩形之外、截取区域之内）的平均色：非排他截屏里板内是自家玻璃/图标，
-    /// 只有板外这一圈是真实背景（阴影很淡，略压低但不影响亮度档位判断）。
-    /// </summary>
-    public static (double R, double G, double B) RingMean(ReadOnlySpan<byte> px, int w, int h, RECT plate)
-    {
-        int left = Math.Max(plate.Left, 0), right = Math.Min(plate.Right, w);
-        int top = Math.Max(plate.Top, 0), bottom = Math.Min(plate.Bottom, h);
-        double rr = 0, gg = 0, bb = 0;
-        long n = 0;
-        for (int y = 0; y < h; y += 2)
-        {
-            for (int x = 0; x < w; x += 4)
-            {
-                if (x >= left && x < right && y >= top && y < bottom) continue;
-                int i = (y * w + x) * 4;
-                bb += px[i]; gg += px[i + 1]; rr += px[i + 2]; n++;
-            }
-        }
-        return n == 0 ? (0, 0, 0) : (rr / n, gg / n, bb / n);
-    }
-
-    /// <summary>
     /// 两次探测（同一块区域，非排他截屏）比出来的"动了多少"：能露出背后内容的像素（本板之外，留出抗锯齿边和贴身的
     /// 阴影；再挖掉 <paramref name="masked"/> —— 别的玻璃面，比如让位到 Dock 下面的灵动岛，相对区域左上角、已含余量）
     /// 按 <see cref="BlockPx"/> 见方分块，每块算平均每通道绝对差，取**最大的那一块**。不能看整圈的平均：一根 16px 宽

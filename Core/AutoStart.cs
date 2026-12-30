@@ -100,22 +100,6 @@ internal static class AutoStart
         });
     }
 
-    /// <summary>同步对账（供需要等待完成的调用方；自动启动请用 <see cref="ReconcileAsync"/>）。</summary>
-    public static void Reconcile(bool enabled)
-    {
-        int generation = Interlocked.Increment(ref _desiredGeneration);
-        if (IsDevBuild)
-        {
-            Log.Info("Autostart: dev build, leaving the installed entries alone");
-            return;
-        }
-        lock (SchedulerGate)
-        {
-            if (generation != Volatile.Read(ref _desiredGeneration)) return;
-            ReconcileCore(enabled);
-        }
-    }
-
     static void ReconcileCore(bool enabled)
     {
         if (enabled) EnsureCore();

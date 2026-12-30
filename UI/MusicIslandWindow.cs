@@ -201,7 +201,7 @@ internal sealed class MusicIslandWindow : Window
             (r, g, b) =>
             {
                 double luma = GlassStyle.BackdropLuma(r, g, b);
-                int lvl = islandGovernor.Step(luma, Environment.TickCount64);
+                int lvl = islandGovernor.Step(luma);
                 if (GlassMonitor.Enabled)
                     GlassMonitor.Note($"island backdrop mean=({r:F1},{g:F1},{b:F1}) luma={luma:F3} gov={lvl} level={_tint.Level:F2} {GlassStyle.Diagnostic(lvl)}");
                 _tint.MoveTo(lvl);

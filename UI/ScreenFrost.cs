@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -31,13 +30,13 @@ internal static class ScreenFrost
     /// 用 <paramref name="blurRadius"/>（等效视觉半径）模糊一次，返回可直接拉伸铺满的冻结位图。
     /// 失败返回 null（调用方退回半透明 tint）。
     /// </summary>
-    public static BitmapSource? Capture(RECT bounds, int divisor = 4, double blurRadius = 18)
+    public static BitmapSource? Capture(RECT bounds, int divisor = 4)
     {
+        using var timing = PerfTrace.Measure("launchpad.capture");
         if (bounds.Width <= 0 || bounds.Height <= 0) return null;
         int w = Math.Max(1, bounds.Width / divisor), h = Math.Max(1, bounds.Height / divisor);
         IntPtr screen = IntPtr.Zero, memory = IntPtr.Zero, bitmap = IntPtr.Zero, old = IntPtr.Zero;
         BitmapSource? raw = null;
-        long stretchMs = 0, grabMs = 0;
         var grabWatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
@@ -52,15 +51,12 @@ internal static class ScreenFrost
             // 快速抽样只要几毫秒，抽样误差随后被 3 趟大核盒式模糊完全抹平。
             SetStretchBltMode(memory, STRETCH_DELETESCANS);
             SetBrushOrgEx(memory, 0, 0, IntPtr.Zero);
-            var stretchWatch = System.Diagnostics.Stopwatch.StartNew();
             if (!StretchBlt(memory, 0, 0, w, h, screen, bounds.Left, bounds.Top, bounds.Width, bounds.Height, SRCCOPY))
                 return null;
-            stretchMs = stretchWatch.ElapsedMilliseconds;
 
             raw = System.Windows.Interop.Imaging.CreateBitmapSourceFromHBitmap(
                 bitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             raw.Freeze();
-            grabMs = grabWatch.ElapsedMilliseconds;
         }
         catch (Exception ex)
         {
@@ -75,6 +71,15 @@ internal static class ScreenFrost
             if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
         }
 
+        Log.Info($"ScreenFrost: {w}x{h} grab {grabWatch.ElapsedMilliseconds}ms");
+        return raw;
+    }
+
+    /// <summary>冻结的截屏可在后台模糊，结果冻结后交回 UI。</summary>
+    public static BitmapSource Blur(BitmapSource raw, double blurRadius = 18)
+    {
+        using var timing = PerfTrace.Measure("launchpad.blur");
+        int w = raw.PixelWidth, h = raw.PixelHeight;
         var blurWatch = System.Diagnostics.Stopwatch.StartNew();
         byte[]? bufA = null, bufB = null;
         try
@@ -84,8 +89,8 @@ internal static class ScreenFrost
                 : new FormatConvertedBitmap(raw, PixelFormats.Bgra32, null, 0);
             int stride = w * 4;
             int length = stride * h;
-            bufA = ArrayPool<byte>.Shared.Rent(length);
-            bufB = ArrayPool<byte>.Shared.Rent(length);
+            bufA = BufferCache.Rent(length);
+            bufB = BufferCache.Rent(length);
             src.CopyPixels(bufA, stride, 0);
 
             int r = Math.Clamp((int)Math.Round(blurRadius / 2.6), 2, 32);
@@ -98,7 +103,7 @@ internal static class ScreenFrost
             var result = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
             result.WritePixels(new Int32Rect(0, 0, w, h), bufA, stride, 0);
             result.Freeze();
-            Log.Info($"ScreenFrost: {w}x{h} grab {grabMs}ms (stretch {stretchMs}ms), blur+write {blurWatch.ElapsedMilliseconds}ms");
+            Log.Info($"ScreenFrost: {w}x{h} blur+write {blurWatch.ElapsedMilliseconds}ms");
             return result;
         }
         catch (Exception ex)
@@ -108,8 +113,8 @@ internal static class ScreenFrost
         }
         finally
         {
-            if (bufA is not null) ArrayPool<byte>.Shared.Return(bufA);
-            if (bufB is not null) ArrayPool<byte>.Shared.Return(bufB);
+            BufferCache.Return(bufA);
+            BufferCache.Return(bufB);
         }
     }
 

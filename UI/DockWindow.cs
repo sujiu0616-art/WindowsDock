@@ -733,29 +733,33 @@ internal sealed class DockWindow : Window
         return new DockMetrics(s.IconSize, s.Magnification ? Math.Max(s.MagnifiedSize, s.IconSize) : s.IconSize, gap);
     }
 
-    string _fitKey = "";
+    (double Length, double Icon, double Max, double? Gap, int Count, int Active)? _fitKey;
     DockMetrics? _fitMetrics;
+    double _viewBaseSize;
 
     /// <summary>按当前图标数和可用长度收缩实际图标尺寸；缓存只在图标数/长度/配置变化时重算。</summary>
     void RefreshFitMetrics()
     {
-        var configured = BuildMetrics();
         if (_length <= 0)
         {
-            _m = configured;
-            _fitKey = "";
+            _m = BuildMetrics();
+            _fitKey = null;
             _fitMetrics = null;
             return;
         }
         int appCount = 0;
         foreach (var entry in _entries)
             if (entry.Kind != DockItemKind.Separator && entry.TargetPresence > 0) appCount++;
-        string key = $"{_length:0.##}|{configured.IconSize:0.##}|{configured.MaxSize:0.##}|{configured.EdgeGap:0.##}|{_entries.Count}|{appCount}";
+        var settings = _config.Settings;
+        double icon = settings.IconSize;
+        double max = settings.Magnification ? Math.Max(settings.MagnifiedSize, icon) : icon;
+        var key = (_length, icon, max, settings.DesktopEdgeGap, _entries.Count, appCount);
         if (key == _fitKey && _fitMetrics is not null)
         {
             _m = _fitMetrics;
             return;
         }
+        var configured = new DockMetrics(icon, max, settings.DesktopEdgeGap);
         var slots = new List<DockSlot>(_entries.Count);
         foreach (var entry in _entries)
             slots.Add(new DockSlot(entry.Kind != DockItemKind.Separator, entry.TargetPresence > 0 ? 1 : 0, entry.IsStart));
@@ -1048,11 +1052,12 @@ internal sealed class DockWindow : Window
             {
                 _anyWindowAt = 0;
                 bool desktopNow = !AnyVisibleAppWindow();
-                bool sameDesktopState = desktopNow == _launchpadPrevOnDesktop;
-                _lockOpen = sameDesktopState ? _launchpadPrevLockOpen : desktopNow && _config.Settings.AutoHide;
-                bool hide = sameDesktopState ? _launchpadPrevHideRequested
-                    : (_config.Settings.AutoHide ? !desktopNow : DesktopOnly && MaximizedOnDockDisplay());
-                if (_hideRequested != hide) SetHideRequested(hide, "launchpad-closed");
+                var visibility = LaunchpadCloseVisibility.Resolve(desktopNow, _launchpadPrevOnDesktop,
+                    _launchpadPrevHideRequested, _launchpadPrevLockOpen, _config.Settings.AutoHide,
+                    DesktopOnly, DesktopOnly && MaximizedOnDockDisplay(), _hovered);
+                _lockOpen = visibility.LockOpen;
+                if (_hideRequested != visibility.Hide) SetHideRequested(visibility.Hide, "launchpad-closed");
+                EnsureAnimating();
                 SchedulePlace();
                 // 不在每次关闭时立即紧凑 GC：实测用户 13 秒连按 F4 会触发 ~30 次全量 GC，白白烧 CPU 并切碎 LOH。
                 // 临时磁贴对象交给常规分代 GC；只排 45 秒安静后的单次延迟清理（断开 warm/图标缓存 + 压 LOH + 整理原生堆）。
@@ -1507,9 +1512,10 @@ internal sealed class DockWindow : Window
     /// </summary>
     void CheckLaunchWindowShown()
     {
+        using var timing = PerfTrace.Measure("dock.launch-check");
         if (_launchRoots is null && string.IsNullOrEmpty(_launchExeName) && _launchJob is null) return;
         if (!HasLaunchBounce()) { ClearLaunchTracking(); return; }
-        var tree = ProcessTree.Take();
+        ProcessTree? tree = null;
         uint[] jobPids = _launchJob?.ProcessIds() ?? [];
         HashSet<uint>? roots = _launchRoots;
         if (jobPids.Length > 0)
@@ -1518,22 +1524,27 @@ internal sealed class DockWindow : Window
             foreach (uint p in jobPids) merged.Add(p);
             roots = merged;
         }
+        string? windowReason = null, foregroundReason = null;
         if (_tracker is not null)
         {
             foreach (var window in _tracker.Windows)
             {
                 GetWindowThreadProcessId(window.Handle, out uint pid);
-                bool match = Array.IndexOf(jobPids, pid) >= 0;
-                if (!match && !tree.IsEmpty) match = tree.Matches(pid, roots, _launchExeName);
+                bool match = roots?.Contains(pid) == true;
+                if (!match)
+                {
+                    tree ??= ProcessTree.Take();
+                    match = !tree.IsEmpty && tree.Matches(pid, roots, _launchExeName);
+                }
                 if (!match) continue;
-                StopLaunchBounces($"window appeared: {ProcessNames.Of(pid)}/{window.Title}");
-                return;
+                windowReason = $"window appeared: {ProcessNames.Of(pid)}/{window.Title}";
+                break;
             }
         }
 
         // 启动后前台切到一个真实应用窗口：覆盖 UWP/shell broker、单实例转发到已有进程等进程树里看不到的情况。
         IntPtr fg = GetForegroundWindow();
-        if (fg != IntPtr.Zero && fg != _launchForegroundAtClick)
+        if (windowReason is null && fg != IntPtr.Zero && fg != _launchForegroundAtClick)
         {
             GetWindowThreadProcessId(fg, out uint fgPid);
             if (fgPid != 0 && fgPid != (uint)Environment.ProcessId)
@@ -1544,21 +1555,23 @@ internal sealed class DockWindow : Window
                     && !proc.Equals("consent", StringComparison.OrdinalIgnoreCase)
                     && WindowRules.IsAppWindow(fg, (uint)Environment.ProcessId, true, WindowRules.MinDesktopWidth, WindowRules.MinDesktopHeight))
                 {
-                    StopLaunchBounces($"foreground app: {proc}/{GetWindowTitle(fg)}");
-                    return;
+                    foregroundReason = $"foreground app: {proc}/{GetWindowTitle(fg)}";
                 }
             }
         }
 
         // 启动器/转发进程都退出了且没留下窗口（单实例已退、启动失败等），别让呼吸挂到超时。
-        if (Environment.TickCount64 - _launchStartedAt >= 500 && !tree.IsEmpty)
+        bool? alive = null;
+        if (windowReason is null && foregroundReason is null && Environment.TickCount64 - _launchStartedAt >= 500)
         {
-            bool alive = jobPids.Length > 0 || tree.IsAlive(roots, _launchExeName);
-            if (!alive)
-            {
-                StopLaunchBounces("launch process exited without a window");
-                return;
-            }
+            if (jobPids.Length == 0) tree ??= ProcessTree.Take();
+            alive = jobPids.Length > 0 ? true : tree is { IsEmpty: false } ? tree.IsAlive(roots, _launchExeName) : null;
+        }
+        switch (LaunchObservationPolicy.Decide(windowReason is not null, foregroundReason is not null, alive))
+        {
+            case LaunchObservation.WindowAppeared: StopLaunchBounces(windowReason!); break;
+            case LaunchObservation.ForegroundChanged: StopLaunchBounces(foregroundReason!); break;
+            case LaunchObservation.ProcessExited: StopLaunchBounces("launch process exited without a window"); break;
         }
     }
 
@@ -1844,6 +1857,7 @@ internal sealed class DockWindow : Window
             var view = new DockItemView(item);
             view.AddTo(_canvas);
             view.SetAnimatedScaling(_iconsAnimating);   // 新建的图标跟上当前的采样模式
+            view.SetIconBase(_m.MaxSize);
             _views.Add(item, view);
         }
         if (_pressed is not null && !_entries.Contains(_pressed)) _pressed = null;
@@ -1868,6 +1882,7 @@ internal sealed class DockWindow : Window
 
     void OnRendering(object? sender, EventArgs e)
     {
+        using var timing = PerfTrace.Measure("dock.frame");
         double now = Now;
         double dt = Math.Clamp(now - _lastTick, 0, 0.05);
         _lastTick = now;
@@ -2106,7 +2121,11 @@ internal sealed class DockWindow : Window
         RefreshFitMetrics();
 
         // 图标元素按"放大到最大"的尺寸固定，动画只改变换矩阵（否则每帧都要重新 Measure 位图）。
-        foreach (var view in _views.Values) view.SetIconBase(_m.MaxSize);
+        if (_viewBaseSize != _m.MaxSize)
+        {
+            _viewBaseSize = _m.MaxSize;
+            foreach (var view in _views.Values) view.SetIconBase(_viewBaseSize);
+        }
 
         _slots.Clear();
         foreach (var item in _entries) _slots.Add(new DockSlot(item.Kind == DockItemKind.App, item.Presence, item.IsStart));
@@ -2430,12 +2449,10 @@ internal sealed class DockWindow : Window
         ReleaseMouseCapture();
 
         // 启动台入口单击打开，普通应用仍需双击。忽略入口的第二次点击以免立即关闭。
+        bool sameItem = !_dragging && AppAt(e) == pressed;
         if (_dragging) FinishDrag(pressed, e.GetPosition(_canvas));
-        else if (AppAt(e) == pressed)
-        {
-            if (pressed.IsStart ? _pressClickCount == 1 : _pressClickCount >= 2) OnItemClicked(pressed);
-        }
-        else SetHovered(false);
+        else if (DockClickPolicy.ShouldInvoke(pressed.IsStart, _pressClickCount, sameItem, _dragging)) OnItemClicked(pressed);
+        else if (!sameItem) SetHovered(false);
         e.Handled = true;
     }
 
@@ -2596,6 +2613,11 @@ internal sealed class DockWindow : Window
     bool SaveConfigDelta(Func<DockConfig, bool> mutate, string context)
     {
         bool ok = DockConfig.TryUpdate(mutate, TimeSpan.FromSeconds(3));
+        return ReportConfigSaveResult(ok, context);
+    }
+
+    bool ReportConfigSaveResult(bool ok, string context)
+    {
         if (!ok)
         {
             Log.Error(new InvalidOperationException("config write did not complete"), $"Saving {context}");
@@ -2918,9 +2940,9 @@ internal sealed class DockWindow : Window
         }
         Log.Info($"Click: {item.Name} running={item.IsRunning} windows={windows.Count} inFront={windows.Any(w => w.Handle == _foregroundAtPress)}");
         bool inFront = windows.Any(w => w.Handle == _foregroundAtPress);
-        if (!inFront) ActivateWindow(windows[0].Handle);
-        else if (windows.Count == 1) MinimizeWindow(windows[0].Handle);
-        else ActivateWindow(windows[^1].Handle);
+        var selection = DockWindowSelection.Choose(windows.Count, inFront);
+        if (selection.Action == DockWindowAction.Minimize) MinimizeWindow(windows[selection.Index].Handle);
+        else ActivateWindow(windows[selection.Index].Handle);
     }
 
     // genie 动画删掉之后，最小化/激活回到最直接的两条路。
@@ -3912,7 +3934,7 @@ internal sealed class DockWindow : Window
                     if (Interlocked.Exchange(ref _settingsSaveWorker, 1) == 0) continue;
                     break;
                 }
-                bool ok = SaveConfigDelta(c => { c.Settings.CopyFrom(next); return true; }, "settings");
+                bool ok = ReportConfigSaveResult(DockConfig.TrySaveSettings(next, TimeSpan.FromSeconds(3)), "settings");
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (_settingsWindow is { } window) window.OnApplyResult(ok);
@@ -3930,7 +3952,7 @@ internal sealed class DockWindow : Window
             pending = _settingsSavePending;
             _settingsSavePending = null;
         }
-        if (pending is not null) SaveConfigDelta(c => { c.Settings.CopyFrom(pending); return true; }, "settings (exit)");
+        if (pending is not null) ReportConfigSaveResult(DockConfig.TrySaveSettings(pending, TimeSpan.FromSeconds(3)), "settings (exit)");
     }
 
     /// <summary>

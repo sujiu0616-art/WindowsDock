@@ -16,6 +16,9 @@ internal sealed class DockItemView
     readonly ScaleTransform _iconScale = new(1, 1);
     readonly ScaleTransform _shadeScale = new(1, 1);
     double _iconBase;   // 图标元素的固定边长（放大到最大时的大小）
+    bool _arranged;
+    Rect _lastMain, _lastDot;
+    double _lastOpacity;
     readonly Rectangle? _shade;
     readonly Ellipse? _dot;
     readonly Rectangle? _line;
@@ -82,6 +85,7 @@ internal sealed class DockItemView
         if (_image is null || size <= 0) return;
         if (Math.Abs(size - _iconBase) < 0.01) return;
         _iconBase = size;
+        _arranged = false;
         _image.Width = size;
         _image.Height = size;
         _shade!.Width = size;
@@ -101,6 +105,9 @@ internal sealed class DockItemView
     /// <param name="main">The icon rectangle, or the separator line.</param>
     public void Arrange(Rect main, Rect dot, double opacity)
     {
+        if (_arranged && main == _lastMain && dot == _lastDot && opacity == _lastOpacity) return;
+        _arranged = true;
+        _lastMain = main; _lastDot = dot; _lastOpacity = opacity;
         if (_line is not null)
         {
             Place(_line, main);

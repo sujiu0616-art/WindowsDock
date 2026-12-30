@@ -50,8 +50,9 @@ public class ResidentWindowTests
             catch (Exception ex) { failure = ex; }
         });
         thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
         thread.Start();
-        thread.Join();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "STA window test timed out");
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 }
