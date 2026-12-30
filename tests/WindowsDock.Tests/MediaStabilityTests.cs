@@ -119,6 +119,21 @@ public class MediaStabilityTests
     }
 
     [Fact]
+    public void Repeated_missing_timeline_preserves_original_deadline()
+    {
+        var hold = new MediaTimelineHold();
+        var track = new MediaTrack { Id = "route", Title = "Song", TimelineKnown = true, Duration = TimeSpan.FromSeconds(100) };
+        hold.Observe(track, T0);
+        var gap = track with { TimelineKnown = false, Duration = TimeSpan.Zero };
+        hold.Observe(gap, T0.AddSeconds(1));
+        hold.Observe(gap with { State = MediaPlaybackState.Paused }, T0.AddSeconds(2));
+        Assert.Equal(T0.AddSeconds(3), hold.UntilAt(T0.AddSeconds(2)));
+        Assert.False(hold.Holds(T0.AddSeconds(3)));
+        hold.Observe(gap with { Id = "other" }, T0.AddSeconds(2));
+        Assert.False(hold.Holds(T0.AddSeconds(2)));
+    }
+
+    [Fact]
     public void Timeline_row_is_not_reserved_for_a_route_that_never_reported_one()
     {
         var hold = new MediaTimelineHold();

@@ -59,7 +59,8 @@ internal sealed class GlassMaterial
     readonly Action _changed;
     readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     readonly DispatcherTimer _timer, _fadeTimer;
-    readonly ProbeState _probe = new();
+    ProbeState _probe = new();
+    bool _probing;
 
     bool _active;
     int _generation;
@@ -133,7 +134,9 @@ internal sealed class GlassMaterial
         _calm = _failures = 0;
         Opacity = 0;
         DropCopy();
-        _probe.Dispose();
+        // 在途探测仍持有旧实例，完成回调负责释放，避免缓冲被提前归还。
+        if (!_probing) _probe.Dispose();
+        _probe = new ProbeState();
         // 停用后从静态表摘除：否则音乐岛重建等情况下旧实例连同计时器、回调、探测缓冲被永久钉住。
         lock (All) All.Remove(this);
         bool anyActive;
@@ -302,20 +305,24 @@ internal sealed class GlassMaterial
         RECT plate = _plate;
         RECT[] masks = OtherPlates(region);
         _busy = true;
+        _probing = true;
+        var probe = _probe;
         int gen = _generation;
         Task.Run(() =>
         {
             double score = 0;
             bool ok = false;
             (double R, double G, double B) ring = default;
-            try { (score, ok, ring) = _probe.Compare(region, plate, masks, resync); }
+            try { (score, ok, ring) = probe.Compare(region, plate, masks, resync); }
             catch (Exception ex) { Log.Error(ex, $"{_name}: probing the backdrop"); }
-            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(gen, score, ok, ring));
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Probed(probe, gen, score, ok, ring));
         });
     }
 
-    void Probed(int gen, double score, bool ok, (double R, double G, double B) ring)
+    void Probed(ProbeState probe, int gen, double score, bool ok, (double R, double G, double B) ring)
     {
+        _probing = false;
+        if (!ReferenceEquals(probe, _probe)) probe.Dispose();
         _busy = false;
         if (gen != _generation || !_active) { Schedule(); return; }
         // 亮度读数已改从 Captured 的 raw 直接取（见上），探测只负责判断背后动没动。

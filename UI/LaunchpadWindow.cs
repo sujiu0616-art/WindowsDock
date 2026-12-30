@@ -664,6 +664,14 @@ internal sealed class LaunchpadWindow : Window
         existing.SetPage(true);
     }
 
+    /// <summary>把已经打开的启动台切回「应用」页（F4 在文件页时先回应用页，再按一次才收起）。</summary>
+    public static void ShowAppsPage()
+    {
+        if (_open is not { } existing) return;
+        existing.Activate();
+        existing.SetPage(false);
+    }
+
     /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个；优先复用隐藏缓存的实例。</summary>
     public static LaunchpadWindow Open(bool filesPage = false)
     {
@@ -2192,11 +2200,11 @@ internal sealed class LaunchpadWindow : Window
             Root.Children.Add(stack);
             Root.MouseEnter += (_, _) => owner.SetHover(ResultIndex);
             Root.MouseLeave += (_, _) => owner.SetHover(-1);
-            // 双击才打开（用户 2026-12-28："双击图标才算打开 不要单击就能打开"）；第一次按下只吞掉事件
+            // 单击即打开（用户 2026-12-30："启动台单击要可以点开"，覆盖 12-28 的双击口径）
             Root.MouseLeftButtonDown += (_, args) =>
             {
                 args.Handled = true;
-                if (args.ClickCount == 2) owner.Launch(entry);
+                owner.Launch(entry);
             };
             Root.MouseRightButtonUp += (_, args) =>
             {

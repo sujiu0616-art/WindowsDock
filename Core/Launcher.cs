@@ -131,9 +131,17 @@ internal static class Launcher
         try
         {
             var target = Environment.ExpandEnvironmentVariables(item.Target);
+            // 所有入口共用应用级启动设置，包括启动台和 Dock 菜单。
+            if (item.RunAsAdmin && CanRunAsAdmin(item)) return LaunchAsAdmin(item, owner);
             // 已经是"进程在、窗口藏着"的状态（缩到托盘的客户端、Task Manager 的「最小化时隐藏」）：
             // 先把隐藏窗口叫回来，别去起第二个实例（单实例程序会立刻自己退出，看着像点了没反应）。
-            if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && WindowActions.SurfaceHiddenWindows(target))
+            // 2026-12-30：.lnk 快捷方式也要先解析出真实 exe 再查 —— 只查 .exe 目标的话，开始菜单快捷方式
+            // 指向的托盘类应用（微信、DeepSeek Harness 等）点了只会起一个秒退的壳进程，窗口一直藏着。
+            string? hiddenExe = target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? target : null;
+            if (hiddenExe is null && target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                hiddenExe = AppIdentity.FromTarget(target).ExePath;
+            if (!string.IsNullOrEmpty(hiddenExe) && hiddenExe!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(hiddenExe) && WindowActions.SurfaceHiddenWindows(hiddenExe, relaunchHidden: false))
             {
                 CountUse(item);   // 把已有窗口叫回来也算用了一次（建议行的数据来源）
                 return LaunchResult.AlreadySurfaced;

@@ -312,7 +312,7 @@ internal static class WindowActions
     }
 
     /// <summary>把某个可执行文件对应进程里 隐藏/最小化 的顶层窗口叫回来；true = 已经叫回来了，不要再起新实例。</summary>
-    public static bool SurfaceHiddenWindows(string executable)
+    public static bool SurfaceHiddenWindows(string executable, bool relaunchHidden = true)
     {
         if (string.IsNullOrEmpty(executable)) return false;
         string stem = System.IO.Path.GetFileNameWithoutExtension(executable);
@@ -328,13 +328,13 @@ internal static class WindowActions
             {
                 // 提权进程读不到路径：按进程名当候选
             }
-            if (SurfaceHiddenWindowsOfPid((uint)process.Id)) return true;
+            if (SurfaceHiddenWindowsOfPid((uint)process.Id, relaunchHidden)) return true;
         }
         return false;
     }
 
     /// <summary>按进程 id 把藏着或最小化的顶层窗口叫回来（跳过工具窗口与无标题的内部窗口）。</summary>
-    public static bool SurfaceHiddenWindowsOfPid(uint pid)
+    public static bool SurfaceHiddenWindowsOfPid(uint pid, bool relaunchHidden = true)
     {
         var revealed = new List<IntPtr>();
         EnumWindows((hwnd, _) =>
@@ -367,6 +367,8 @@ internal static class WindowActions
         bool targetWasVisible = IsWindowVisible(target);
         if (!targetWasVisible && !IsIconic(target))
         {
+            // 启动入口应保留原快捷方式、参数和工作目录，由调用方执行原启动目标。
+            if (!relaunchHidden) return false;
             // 托盘态唯一真正有效的恢复路径：再启动一次它自己，让应用的单实例机制去恢复
             // （Win32 的 ShowWindow 只让窗口"看得见"，内部状态还停在托盘里，点上去没反应）。
             Log.Info($"pid {pid}: main window is hidden to tray, asking the app to restore itself");

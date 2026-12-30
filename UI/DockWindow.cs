@@ -1019,11 +1019,12 @@ internal sealed class DockWindow : Window
         }
     }
 
+    bool _launchpadPrevHideRequested, _launchpadPrevLockOpen, _launchpadPrevOnDesktop;
+
     /// <summary>
-    /// 启动台打开时 Dock 不隐藏也不动 z 序（启动台自己固定在最上层，见 LaunchpadWindow），
-    /// 也不在这期间改自己的显隐 / 位置（下面的各处 _launchpadOpen 门控）。
-    /// 悬停放大和呼吸**不**停：2026-12-27 起启动台是一块悬浮面板，不再盖住 Dock，
-    /// 冻结它们只会让可见的 Dock 对指针没反应。
+    /// 启动台打开时 Dock 常驻可见（自动隐藏模式下也拉出来，2026-12-30 用户要求），不动 z 序
+    /// （启动台自己固定在最上层，见 LaunchpadWindow），也不在这期间改自己的位置（各处 _launchpadOpen 门控）。
+    /// 关闭后恢复打开前的显隐状态。悬停放大和呼吸不停：启动台是悬浮面板，不盖 Dock。
     /// </summary>
     void OnLaunchpadOpenChanged(bool open)
     {
@@ -1035,9 +1036,23 @@ internal sealed class DockWindow : Window
                 // 又打开了：取消上次关闭后排的 45 秒清理，热图标全部留给当前会话
                 _idleTrim.Stop();
                 SetHovered(false);
+                _launchpadPrevHideRequested = _hideRequested;
+                _launchpadPrevLockOpen = _lockOpen;
+                _anyWindowAt = 0;
+                _launchpadPrevOnDesktop = !AnyVisibleAppWindow();
+                _lockOpen = true;
+                if (_hideRequested) SetHideRequested(false, "launchpad-open");
+                ApplyVisibility("launchpad-open");
             }
             else
             {
+                _anyWindowAt = 0;
+                bool desktopNow = !AnyVisibleAppWindow();
+                bool sameDesktopState = desktopNow == _launchpadPrevOnDesktop;
+                _lockOpen = sameDesktopState ? _launchpadPrevLockOpen : desktopNow && _config.Settings.AutoHide;
+                bool hide = sameDesktopState ? _launchpadPrevHideRequested
+                    : (_config.Settings.AutoHide ? !desktopNow : DesktopOnly && MaximizedOnDockDisplay());
+                if (_hideRequested != hide) SetHideRequested(hide, "launchpad-closed");
                 SchedulePlace();
                 // 不在每次关闭时立即紧凑 GC：实测用户 13 秒连按 F4 会触发 ~30 次全量 GC，白白烧 CPU 并切碎 LOH。
                 // 临时磁贴对象交给常规分代 GC；只排 45 秒安静后的单次延迟清理（断开 warm/图标缓存 + 压 LOH + 整理原生堆）。
@@ -2022,7 +2037,10 @@ internal sealed class DockWindow : Window
         // 设置页在前台：Dock 保持显现（不收起），让用户调外观/玻璃滑块时能直接看到 Dock 变化。
         bool settingsFront = IsSettingsForeground();
         if (settingsFront && _hideRequested) SetHideRequested(false, "settings-foreground");
-        bool wantHide = !bouncing && !_menuOpen && !_dragging && !settingsFront && (_hideRequested || forceDesktopOnlyHide);
+        // 启动台开着时 Dock 常驻：任何触发隐藏的窗口切换都不能把它收回去
+        if (_launchpadOpen && _hideRequested) SetHideRequested(false, "launchpad-open");
+        bool wantHide = !bouncing && !_menuOpen && !_dragging && !settingsFront && !_launchpadOpen
+            && (_hideRequested || forceDesktopOnlyHide);
         double hideTarget = 0;
         if (wantHide && !_lockOpen)
         {
@@ -2411,12 +2429,11 @@ internal sealed class DockWindow : Window
         if (_views.TryGetValue(pressed, out var view)) view.SetPressed(false);
         ReleaseMouseCapture();
 
-        // 2026-12-30 用户："dock也改双击启动 单击容易误触"：与启动台一致，左键必须双击才生效，
-        // 第一次单击只吞掉事件（保留拖动/右键/中键行为），避免误触直接启动应用。
+        // 启动台入口单击打开，普通应用仍需双击。忽略入口的第二次点击以免立即关闭。
         if (_dragging) FinishDrag(pressed, e.GetPosition(_canvas));
         else if (AppAt(e) == pressed)
         {
-            if (_pressClickCount >= 2) OnItemClicked(pressed);
+            if (pressed.IsStart ? _pressClickCount == 1 : _pressClickCount >= 2) OnItemClicked(pressed);
         }
         else SetHovered(false);
         e.Handled = true;
@@ -4610,7 +4627,12 @@ internal sealed class DockWindow : Window
             Log.Info("Launchpad key ignored: a fullscreen app is in front");
             return;
         }
-        if (LaunchpadWindow.IsOpen) LaunchpadWindow.CloseIfOpen();
+        if (LaunchpadWindow.IsOpen)
+        {
+            // 停在「文件」页时 F4 先回到「应用」页，再按一次才收起（2026-12-30 用户要求）
+            if (LaunchpadWindow.IsShowingFiles) LaunchpadWindow.ShowAppsPage();
+            else LaunchpadWindow.CloseIfOpen();
+        }
         else LaunchpadWindow.Open();
     }
 

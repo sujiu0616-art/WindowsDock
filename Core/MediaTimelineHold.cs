@@ -23,10 +23,7 @@ internal sealed class MediaTimelineHold
         {
             _until = now + Hold;
         }
-        else
-        {
-            _until = default;
-        }
+        // 同一路线连续报告无时间轴时保留原截止时间，不重新计时。
         _last = track;
     }
 
