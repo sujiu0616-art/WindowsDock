@@ -25,6 +25,8 @@
   <!-- WPF/WindowsDesktop SDK 的隐式 using 不含 System.IO，这里补上全局 System.IO -->
   <ItemGroup>
     <Using Include="System.IO" />
+    <!-- 温和保守 GC 模式：自动整理 LOH 碎片并适度归还空闲段，避免长时间运行后保留过多空闲托管堆 -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="3" />
   </ItemGroup>
 
   <!-- 通知卡片要一张 png 图标（.ico 直接喂给 Toast 是空白），Core/DndNotifier 在运行时把它从这份 ico 解出来；

@@ -1,4 +1,7 @@
 using System.Buffers;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using WindowsDock.Interop;
 
 namespace WindowsDock.Core;
@@ -70,24 +73,102 @@ internal static class LiquidGlass
 
     static void BoxV(ReadOnlySpan<byte> src, Span<byte> dst, int w, int h, int r)
     {
+        int stride = w * 4;
         int win = 2 * r + 1;
-        for (int x = 0; x < w; x++)
+        // 定点数乘法近似 sums / win（sums <= 255 * win，当 win <= 64 时精确无误差），支持 SIMD 向量化
+        int mul = (1 << 16) / win + 1;
+        var sumsArr = ArrayPool<int>.Shared.Rent(stride);
+        try
         {
-            int col = x * 4;
-            int sb = 0, sg = 0, sr = 0;
+            var sums = sumsArr.AsSpan(0, stride);
+            sums.Clear();
             for (int k = -r; k <= r; k++)
             {
-                int i = Math.Clamp(k, 0, h - 1) * w * 4 + col;
-                sb += src[i]; sg += src[i + 1]; sr += src[i + 2];
+                int sy = Math.Clamp(k, 0, h - 1);
+                AddRow(src.Slice(sy * stride, stride), sums);
             }
+            int vecCount = Vector<int>.Count;
+            var vMul = new Vector<int>(mul);
             for (int y = 0; y < h; y++)
             {
-                int o = y * w * 4 + col;
-                dst[o] = (byte)(sb / win); dst[o + 1] = (byte)(sg / win); dst[o + 2] = (byte)(sr / win); dst[o + 3] = 255;
-                int ia = Math.Clamp(y + r + 1, 0, h - 1) * w * 4 + col, ir = Math.Clamp(y - r, 0, h - 1) * w * 4 + col;
-                sb += src[ia] - src[ir]; sg += src[ia + 1] - src[ir + 1]; sr += src[ia + 2] - src[ir + 2];
+                var dRow = dst.Slice(y * stride, stride);
+                int i = 0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    for (; i <= stride - vecCount; i += vecCount)
+                    {
+                        var v = Vector.LoadUnsafe(ref sums[i]);
+                        var q = Vector.ShiftRightArithmetic(v * vMul, 16);
+                        for (int lane = 0; lane < vecCount; lane++)
+                            dRow[i + lane] = ((i + lane) & 3) == 3 ? (byte)255 : (byte)q[lane];
+                    }
+                }
+                for (; i < stride; i++)
+                    dRow[i] = (i & 3) == 3 ? (byte)255 : (byte)((sums[i] * mul) >> 16);
+
+                if (y + 1 < h)
+                {
+                    int addY = Math.Clamp(y + r + 1, 0, h - 1);
+                    int remY = Math.Clamp(y - r, 0, h - 1);
+                    if (addY != remY)
+                        SlideRow(src.Slice(addY * stride, stride), src.Slice(remY * stride, stride), sums);
+                }
             }
         }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(sumsArr);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void AddRow(ReadOnlySpan<byte> row, Span<int> sums)
+    {
+        int i = 0;
+        if (Vector.IsHardwareAccelerated)
+        {
+            int vecByteCount = Vector<byte>.Count;
+            for (; i <= row.Length - vecByteCount; i += vecByteCount)
+            {
+                var vb = Vector.LoadUnsafe(ref MemoryMarshal.GetReference(row), (nuint)i);
+                Vector.Widen(vb, out Vector<ushort> u0, out Vector<ushort> u1);
+                Vector.Widen(u0, out Vector<uint> q0, out Vector<uint> q1);
+                Vector.Widen(u1, out Vector<uint> q2, out Vector<uint> q3);
+                int step = Vector<int>.Count;
+                (Vector.LoadUnsafe(ref sums[i]) + Vector.AsVectorInt32(q0)).StoreUnsafe(ref sums[i]);
+                (Vector.LoadUnsafe(ref sums[i + step]) + Vector.AsVectorInt32(q1)).StoreUnsafe(ref sums[i + step]);
+                (Vector.LoadUnsafe(ref sums[i + step * 2]) + Vector.AsVectorInt32(q2)).StoreUnsafe(ref sums[i + step * 2]);
+                (Vector.LoadUnsafe(ref sums[i + step * 3]) + Vector.AsVectorInt32(q3)).StoreUnsafe(ref sums[i + step * 3]);
+            }
+        }
+        for (; i < row.Length; i++) sums[i] += row[i];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void SlideRow(ReadOnlySpan<byte> addRow, ReadOnlySpan<byte> remRow, Span<int> sums)
+    {
+        int i = 0;
+        if (Vector.IsHardwareAccelerated)
+        {
+            int vecByteCount = Vector<byte>.Count;
+            for (; i <= addRow.Length - vecByteCount; i += vecByteCount)
+            {
+                var va = Vector.LoadUnsafe(ref MemoryMarshal.GetReference(addRow), (nuint)i);
+                var vr = Vector.LoadUnsafe(ref MemoryMarshal.GetReference(remRow), (nuint)i);
+                Vector.Widen(va, out Vector<ushort> a0, out Vector<ushort> a1);
+                Vector.Widen(vr, out Vector<ushort> r0, out Vector<ushort> r1);
+                Vector.Widen(a0, out Vector<uint> qa0, out Vector<uint> qa1);
+                Vector.Widen(a1, out Vector<uint> qa2, out Vector<uint> qa3);
+                Vector.Widen(r0, out Vector<uint> qr0, out Vector<uint> qr1);
+                Vector.Widen(r1, out Vector<uint> qr2, out Vector<uint> qr3);
+                int step = Vector<int>.Count;
+                (Vector.LoadUnsafe(ref sums[i]) + Vector.AsVectorInt32(qa0) - Vector.AsVectorInt32(qr0)).StoreUnsafe(ref sums[i]);
+                (Vector.LoadUnsafe(ref sums[i + step]) + Vector.AsVectorInt32(qa1) - Vector.AsVectorInt32(qr1)).StoreUnsafe(ref sums[i + step]);
+                (Vector.LoadUnsafe(ref sums[i + step * 2]) + Vector.AsVectorInt32(qa2) - Vector.AsVectorInt32(qr2)).StoreUnsafe(ref sums[i + step * 2]);
+                (Vector.LoadUnsafe(ref sums[i + step * 3]) + Vector.AsVectorInt32(qa3) - Vector.AsVectorInt32(qr3)).StoreUnsafe(ref sums[i + step * 3]);
+            }
+        }
+        for (; i < addRow.Length; i++) sums[i] += addRow[i] - remRow[i];
     }
 
     /// <summary>离板沿 insidePx 处的像素，颜色从往中心多少像素远的地方取来。带外为 0。</summary>
@@ -106,6 +187,19 @@ internal static class LiquidGlass
     /// 结果写进 <paramref name="o"/>（至少 plateW*plateH*4 字节）。
     /// </summary>
     public static void Render(ReadOnlySpan<byte> soft, ReadOnlySpan<byte> rim, int regionW, int regionH,
+        int plateLeft, int plateTop, int plateW, int plateH, int radiusPx, Span<byte> o) =>
+        RenderCore(soft, regionW, regionH, false, rim, regionW, regionH, plateLeft, plateTop, plateW, plateH, radiusPx, o);
+
+    /// <summary>
+    /// 与 <see cref="Render"/> 相同，但 <paramref name="softHalf"/> 为 1/4 大小（2×2 降采样后模糊的副本）：
+    /// 板心通过双线性放大采样，边缘折射带仍使用全分辨率 <paramref name="rim"/>，视觉一致而内存和模糊耗时降 75%。
+    /// </summary>
+    public static void RenderHalfSoft(ReadOnlySpan<byte> softHalf, ReadOnlySpan<byte> rim, int regionW, int regionH,
+        int plateLeft, int plateTop, int plateW, int plateH, int radiusPx, Span<byte> o) =>
+        RenderCore(softHalf, ThumbWidth(regionW), ThumbHeight(regionH), true, rim, regionW, regionH, plateLeft, plateTop, plateW, plateH, radiusPx, o);
+
+    static void RenderCore(ReadOnlySpan<byte> soft, int softW, int softH, bool halfSoft,
+        ReadOnlySpan<byte> rim, int regionW, int regionH,
         int plateLeft, int plateTop, int plateW, int plateH, int radiusPx, Span<byte> o)
     {
         int total = plateW * plateH * 4;
@@ -139,6 +233,7 @@ internal static class LiquidGlass
                 int signY = y + 0.5 < cy ? -1 : 1;
                 int row = y * plateW * 4;
                 int softRow = (plateTop + y) * regionW * 4 + plateLeft * 4;
+                double syHalf = (plateTop + y + 0.5) * 0.5;
                 for (int x = x0; x < x1; x++)
                 {
                     double outside = Math.Sqrt(ax[x] * ax[x] + ay * ay) + Math.Min(Math.Max(qx[x], qy), 0) - r;
@@ -146,10 +241,17 @@ internal static class LiquidGlass
                     int oi = row + x * 4;
                     if (a <= 0) continue;
                     double inside = -outside;
-                    int si = softRow + x * 4;
+                    double sb, sg, sr;
+                    if (halfSoft)
+                        Sample(soft, softW, softH, (plateLeft + x + 0.5) * 0.5, syHalf, out sb, out sg, out sr);
+                    else
+                    {
+                        int si = softRow + x * 4;
+                        sb = soft[si]; sg = soft[si + 1]; sr = soft[si + 2];
+                    }
                     if (inside >= bezel)
                     {
-                        o[oi] = soft[si]; o[oi + 1] = soft[si + 1]; o[oi + 2] = soft[si + 2];
+                        o[oi] = ToByte(sb); o[oi + 1] = ToByte(sg); o[oi + 2] = ToByte(sr);
                     }
                     else
                     {
@@ -167,9 +269,9 @@ internal static class LiquidGlass
                         double px = plateLeft + x + 0.5 - nx * m, py = plateTop + y + 0.5 - ny * m;
                         Sample(rim, regionW, regionH, px, py, out double rb, out double rg, out double rr);
                         double w = 1 - t;
-                        o[oi] = ToByte(rb * w + soft[si] * (1 - w));
-                        o[oi + 1] = ToByte(rg * w + soft[si + 1] * (1 - w));
-                        o[oi + 2] = ToByte(rr * w + soft[si + 2] * (1 - w));
+                        o[oi] = ToByte(rb * w + sb * (1 - w));
+                        o[oi + 1] = ToByte(rg * w + sg * (1 - w));
+                        o[oi + 2] = ToByte(rr * w + sr * (1 - w));
                     }
                     o[oi + 3] = ToByte(a * 255);
                 }

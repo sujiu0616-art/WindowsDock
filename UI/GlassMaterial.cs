@@ -207,17 +207,19 @@ internal sealed class GlassMaterial
             RECT plateSnapshot = _plate;
             try
             {
+                int tw = LiquidGlass.ThumbWidth(w), th = LiquidGlass.ThumbHeight(h);
                 raw = BufferCache.Rent(bytes);
-                soft = BufferCache.Rent(bytes);
+                soft = BufferCache.Rent(thumbBytes);
                 rim = BufferCache.Rent(bytes);
                 scratch = BufferCache.Rent(bytes);
                 thumb = BufferCache.Rent(thumbBytes);
                 if (BackdropSample.CapturePixels(region, true, raw))
                 {
                     var source = raw.AsSpan(0, bytes);
-                    LiquidGlass.Blur(source, soft.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.BlurRadiusPx);
-                    LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
                     LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
+                    // 模糊层在 1/4 缩略图上计算（半径减半），视觉等价而内存与模糊耗时均降 75%
+                    LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
+                    LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
                     var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
                         plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);
                     mean = LiquidGlass.PlateMean(source, w, h, localPlate);
@@ -340,7 +342,7 @@ internal sealed class GlassMaterial
         byte[]? pixels = BufferCache.Rent(bytes);
         try
         {
-            LiquidGlass.Render(_soft.AsSpan(0, _bytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
+            LiquidGlass.RenderHalfSoft(_soft.AsSpan(0, _thumbBytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
                 _plate.Left - _region.Left, _plate.Top - _region.Top, pw, ph, _radius, pixels.AsSpan(0, bytes));
             if (_bitmap is null || _bitmap.PixelWidth != pw || _bitmap.PixelHeight != ph)
                 _bitmap = new WriteableBitmap(pw, ph, 96, 96, PixelFormats.Bgra32, null);
