@@ -78,18 +78,29 @@ internal static class GlassStyle
     static double _dockMidAlphaFactor = 0.50;
     static double _dockRimScale = 1.0;
     static double _dockRimGradient = 1.0;
+    static double _dockEndThicknessFade = 1.0;
+    static double _dockEndThicknessGradient = 1.0;
 
-    /// <summary>应用中段透明度（0–100，越大越透）、Dock 上下描边强度（0–200%）与渐变程度（0–100）。</summary>
-    public static void Configure(double midTransparencyPercent, double rimStrengthPercent, double rimGradientPercent = 100)
+    /// <summary>
+    /// 应用中段透明度（0–100，越大越透）、Dock 上下描边强度（0–200%）、渐变程度（0–100）、
+    /// 玻璃厚度渐隐范围（0–200%）与厚度渐变程度（0–200）。
+    /// </summary>
+    public static void Configure(double midTransparencyPercent, double rimStrengthPercent, double rimGradientPercent = 100,
+        double endThicknessFadePercent = 100, double endThicknessGradientPercent = 100)
     {
         double mf = 1.0 - Math.Clamp(midTransparencyPercent, 0, 100) / 100.0;
         double rs = Math.Clamp(rimStrengthPercent, 0, 200) / 100.0;
         double rg = Math.Clamp(rimGradientPercent, 0, 100) / 100.0;
+        double ef = Math.Clamp(endThicknessFadePercent, 0, 200) / 100.0;
+        double eg = Math.Clamp(endThicknessGradientPercent, 0, 200) / 100.0;
         if (Math.Abs(mf - _dockMidAlphaFactor) < 1e-6 && Math.Abs(rs - _dockRimScale) < 1e-6
-            && Math.Abs(rg - _dockRimGradient) < 1e-6) return;
+            && Math.Abs(rg - _dockRimGradient) < 1e-6 && Math.Abs(ef - _dockEndThicknessFade) < 1e-6
+            && Math.Abs(eg - _dockEndThicknessGradient) < 1e-6) return;
         _dockMidAlphaFactor = mf;
         _dockRimScale = rs;
         _dockRimGradient = rg;
+        _dockEndThicknessFade = ef;
+        _dockEndThicknessGradient = eg;
         Array.Clear(DockDarkSets, 0, DockDarkSets.Length);
         Array.Clear(DockLightSets, 0, DockLightSets.Length);
         Array.Clear(DockEdgeRims, 0, DockEdgeRims.Length);
@@ -172,6 +183,28 @@ internal static class GlassStyle
 
     /// <summary>Dock 上下描边的峰值亮度：比环形 key line 更浅一档（用户 2026-12-30："把玻璃板上下描边的渐变浅一点"）。</summary>
     internal const byte DockEdgePeakDark = 0x48, DockEdgePeakLight = 0x40;
+
+    // 2026-12-30 用户："左右端也需要厚度"（明确不是描边线，而是玻璃侧壁/倒角厚度），随后批注
+    // "上下左右协同呀应该"：厚度层改为沿 Dock 整圈 squircle 内侧向板心渐隐的柔和侧壁（同色：亮底深冷墨、
+    // 暗底浅白），上下左右一致；不改变上下两条描边、也不画任何轮廓线。
+    internal const byte DockEndThicknessDark = 0x46, DockEndThicknessLight = 0x3E;
+    internal const double DockEndThicknessWidthRatio = 0.78;
+
+    /// <summary>
+    /// 玻璃厚度由外沿向板心衰减的曲线（t=0 最外、1 已融进板心）。gradient 以 100% = 指数 1.7（默认完全渐隐）为基准：
+    /// 0 = 整圈等厚（指数 0），100 = 默认，200 = 指数 3.4（更集中在边缘、更快淡到 0）。
+    /// </summary>
+    internal static double DockEndThicknessCurve(double t, double gradient = 1.0)
+    {
+        double u = Math.Clamp(t, 0, 1);
+        double g = Math.Clamp(gradient, 0, 2);
+        if (g <= 1e-6) return 1.0;
+        return Math.Pow(1 - u, 1.7 * g);
+    }
+
+    /// <summary>端头侧壁厚度的渐隐带宽（DIU）：基础带宽 × 用户调节系数（0 = 不画，200% = 最宽）。</summary>
+    internal static double DockEndThicknessBand(double radius, double fade) =>
+        Math.Clamp(radius * DockEndThicknessWidthRatio, 8, 16) * Math.Clamp(fade, 0, 2);
 
     /// <summary>
     /// Dock 上下描边的水平渐变 alpha（t=0 最左、0.5 中间、1 最右）：两端淡出到 0、中间最亮。
@@ -386,6 +419,10 @@ internal static class GlassStyle
         readonly Brush _body, _sheen, _shade;
         readonly bool _dark, _island;
         readonly double _tint;
+        readonly Color _thickInk;
+        readonly byte _thickPeak;
+        Pen[]? _thickPens;
+        long _thickPenKey = -1;
 
         public GlassBrushSet(GlassFace face, Color baseMid, bool dark, bool island, double tint)
         {
@@ -414,6 +451,12 @@ internal static class GlassStyle
                 stops.Add(new GradientStop(face.Bottom, 1));
                 _sheen = FadeOut(face.Sheen, 0.30);
                 _shade = FadeIn(face.Shade, 0.70);
+
+                // 四周玻璃侧壁厚度：宽软渐变（外沿最浓 → 板心透明），颜色跟自适应反差墨走，
+                // 极性过零按 |polarity| 淡出，和描边一样不会在明暗切换中途闪出脏边。
+                _thickInk = DockEdgeInk(tint);
+                double fade = Math.Abs(DockPolarity(tint));
+                _thickPeak = (byte)Math.Round((dark ? DockEndThicknessDark : DockEndThicknessLight) * fade);
             }
             _body = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(0, 1)));
         }
@@ -424,6 +467,7 @@ internal static class GlassStyle
             dc.DrawGeometry(_body, null, body);
             dc.DrawGeometry(_sheen, null, body);
             dc.DrawGeometry(_shade, null, body);
+            if (!_island && _thickPeak > 0) PaintThickness(dc, plate, radius);
             if (!rim) return;
 
             double side = Math.Min(plate.Width, plate.Height);
@@ -448,6 +492,45 @@ internal static class GlassStyle
                 Math.Max(0, plate.Width - rimWidth), Math.Max(0, plate.Height - rimWidth));
             RimStroke.StrokeGradientRing(dc, Squircle.Create(rimRect, Math.Max(0, radius - half)), rimRect, rimWidth,
                 angle => RimInk(_dark, angle), tolerance: 0.15, maxStep: 3.0);
+        }
+
+        /// <summary>
+        /// 沿 Dock 整圈 squircle 内侧画厚度渐隐层：用 16 条同心 squircle 细描边叠出连续内收的软侧壁，
+        /// 和柔和投影同一套做法（无台阶、无硬轮廓线）；上下左右同一带宽/衰减，角部自然连起来。
+        /// </summary>
+        void PaintThickness(DrawingContext dc, Rect plate, double radius)
+        {
+            const int steps = 16;
+            double band = Math.Min(Math.Min(plate.Width, plate.Height) * 0.5, DockEndThicknessBand(radius, _dockEndThicknessFade));
+            if (band <= 0.01) return;
+            double step = band / steps;
+            long key = (long)Math.Round(step * 100);
+            if (_thickPens is null || _thickPenKey != key)
+            {
+                var pens = new Pen[steps];
+                for (int i = 0; i < steps; i++)
+                {
+                    double t = (i + 0.5) / steps;
+                    byte a = (byte)Math.Round(_thickPeak * DockEndThicknessCurve(t, _dockEndThicknessGradient));
+                    var brush = new SolidColorBrush(Color.FromArgb(a, _thickInk.R, _thickInk.G, _thickInk.B));
+                    brush.Freeze();
+                    var pen = new Pen(brush, step * 1.05) { LineJoin = PenLineJoin.Round };
+                    pen.Freeze();
+                    pens[i] = pen;
+                }
+                _thickPens = pens;
+                _thickPenKey = key;
+            }
+            dc.PushClip(Squircle.Create(plate, radius));
+            for (int i = 0; i < steps; i++)
+            {
+                double d = (i + 0.5) * step;
+                var r = new Rect(plate.X + d, plate.Y + d,
+                    Math.Max(0, plate.Width - 2 * d), Math.Max(0, plate.Height - 2 * d));
+                if (r.Width <= 0.01 || r.Height <= 0.01) break;
+                dc.DrawGeometry(null, _thickPens[i], Squircle.Create(r, Math.Max(0, radius - d)));
+            }
+            dc.Pop();
         }
     }
 }

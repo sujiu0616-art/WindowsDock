@@ -95,6 +95,12 @@ internal sealed class DockSettings
     /// <summary>Dock 上下描边的渐变程度（0–100%）：0 = 通长等亮，100 = 两端完全淡出、中间最亮。</summary>
     public double DockRimGradient { get; set; } = 100;
 
+    /// <summary>Dock 玻璃四周边缘厚度层的渐隐范围（0–200%，100 = 默认；0 = 不显示，越大越向板心渐隐）。</summary>
+    public double DockEndThicknessFade { get; set; } = 100;
+
+    /// <summary>Dock 玻璃四周厚度层的渐变程度（0–200%）：0 = 整圈等厚，100 = 默认完全渐隐，200 = 更集中在边缘。</summary>
+    public double DockEndThicknessGradient { get; set; } = 100;
+
     /// <summary>玻璃墨色跟随背后亮度变化的过渡时长（毫秒，300–3000）。</summary>
     public double GlassTransitionMs { get; set; } = 1400;
 
@@ -140,6 +146,8 @@ internal sealed class DockSettings
         DockGlassTransparency = Math.Clamp(double.IsFinite(DockGlassTransparency) ? DockGlassTransparency : 50, 0, 100);
         DockRimStrength = Math.Clamp(double.IsFinite(DockRimStrength) ? DockRimStrength : 100, 0, 200);
         DockRimGradient = Math.Clamp(double.IsFinite(DockRimGradient) ? DockRimGradient : 100, 0, 100);
+        DockEndThicknessFade = Math.Clamp(double.IsFinite(DockEndThicknessFade) ? DockEndThicknessFade : 100, 0, 200);
+        DockEndThicknessGradient = Math.Clamp(double.IsFinite(DockEndThicknessGradient) ? DockEndThicknessGradient : 100, 0, 200);
         GlassTransitionMs = Math.Clamp(double.IsFinite(GlassTransitionMs) ? GlassTransitionMs : 1400, 300, 3000);
         IconSize = Math.Clamp(IconSize, 16, 128);
         double ratio = MagnifiedSize > 0 ? MagnifiedSize / IconSize : DefaultMagnificationRatio;
@@ -184,6 +192,8 @@ internal sealed class DockSettings
         DockGlassTransparency = other.DockGlassTransparency;
         DockRimStrength = other.DockRimStrength;
         DockRimGradient = other.DockRimGradient;
+        DockEndThicknessFade = other.DockEndThicknessFade;
+        DockEndThicknessGradient = other.DockEndThicknessGradient;
         GlassTransitionMs = other.GlassTransitionMs;
         Display = other.Display;
         FollowPointer = other.FollowPointer;

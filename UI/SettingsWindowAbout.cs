@@ -14,21 +14,20 @@ internal sealed partial class SettingsWindow
 {
     TextBlock _updateStatus = null!;
     TextBlock _updateNotes = null!;
-    SquircleButton _updateButton = null!;
     TextBlock _updateLabel = null!;
     CancellationTokenSource? _updateCts;
     UpdateInfo? _availableUpdate;
     bool _busyUpdate;
     bool _downloading;
 
-    FrameworkElement AboutSection() => Section(Loc.T("About"),
-        BuildVersionRow(),
-        BuildUpdateRow(),
-        BuildToggleRow(Loc.T("Check for updates automatically"),
-            Loc.T("Check in the background when the app opens, and only notify when a new version is available"),
-            _settings.AutoCheckUpdates, v => _settings.AutoCheckUpdates = v),
-        BuildRepoRow(),
-        ActionRow(Loc.T("Quit {0}", AppInfo.Name), _quit));
+    FrameworkElement AboutSection() => Cards(
+        Section(Loc.T("About"),
+            BuildVersionRow(),
+            BuildUpdateRow(),
+            BuildToggleRow(Loc.T("Check for updates automatically"), null,
+                _settings.AutoCheckUpdates, v => _settings.AutoCheckUpdates = v),
+            BuildRepoRow()),
+        Section(Loc.T("Quit"), ActionRow(Loc.T("Quit {0}", AppInfo.Name), _quit, _theme.Danger)));
 
     static ImageSource? LoadAppIcon()
     {
@@ -78,59 +77,48 @@ internal sealed partial class SettingsWindow
         text.Children.Add(version);
         left.Children.Add(text);
 
+        // 去掉右侧复制小按钮：整行可点，点击复制版本信息；用副标题短暂显示“已复制”作为反馈，
+        // 右侧保留一个纯图形提示（不可单独点击）表明整行可点。
         var copyGlyph = new TextBlock
         {
             Text = "\uE8C8",
             FontFamily = Typo.Icons,
             FontSize = 13,
             Foreground = _theme.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var copy = new SquircleButton(_theme)
-        {
-            Width = 32,
-            Height = 32,
-            Radius = 8,
-            Background = Brushes.Transparent,
-            NormalBackground = Brushes.Transparent,
-            HoverBackground = _theme.CloseHover,
-            PressedBackground = _theme.RowPressed,
-            VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = Loc.T("Copy version information"),
-            Child = copyGlyph,
-        };
-        AutomationProperties.SetName(copy, Loc.T("Copy version information"));
-        copy.Click += (_, _) =>
+        Typo.Crisp(copyGlyph);
+        string baseVersion = Loc.T("Version {0}", AppInfo.Version);
+        DispatcherTimer? copyTimer = null;
+        void CopyVersion()
         {
             try
             {
                 Clipboard.SetText($"{AppInfo.Name} {AppInfo.Version} · .NET 10 · WPF");
+                version.Text = baseVersion + " · " + Loc.T("Copied");
                 copyGlyph.Text = "\uE73E";
+                copyTimer?.Stop();
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
                 timer.Tick += (_, _) =>
                 {
                     timer.Stop();
+                    version.Text = baseVersion;
                     copyGlyph.Text = "\uE8C8";
                 };
+                copyTimer = timer;
                 timer.Start();
             }
             catch (Exception ex) { Log.Error(ex, "Copying version information"); }
-        };
-
-        var grid = new Grid { MinHeight = 66, Margin = new Thickness(20, 0, 20, 0) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(left);
-        Grid.SetColumn(copy, 1);
-        grid.Children.Add(copy);
-        return grid;
+        }
+        var row = ClickableRow(left, CopyVersion, copyGlyph);
+        AutomationProperties.SetName(row, Loc.T("Copy version information"));
+        return row;
     }
 
     UIElement BuildUpdateRow()
     {
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var title = new TextBlock { Text = Loc.T("Software Update"), FontFamily = _font, FontSize = 14, Foreground = _text };
+        var title = new TextBlock { Text = Loc.T("Software Update"), FontFamily = _font, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = _text };
         Typo.Crisp(title);
         _updateStatus = new TextBlock
         {
@@ -146,43 +134,21 @@ internal sealed partial class SettingsWindow
         left.Children.Add(title);
         left.Children.Add(_updateStatus);
 
+        // 去掉右侧强调色按钮：整行可点，右侧只保留纯文字状态提示（无底色/边框）。
         _updateLabel = new TextBlock
         {
             Text = Loc.T("Check for updates"),
             FontFamily = _font,
-            FontSize = 14,
+            FontSize = 13,
             FontWeight = FontWeights.SemiBold,
-            // 深色主题的强调色偏亮，白字只有 3.44:1；用主题给的 AccentText（深字 6.15:1）。
-            Foreground = _theme.AccentText,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Foreground = _theme.Accent,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            IsHitTestVisible = false,
         };
         Typo.Crisp(_updateLabel);
-        _updateButton = new SquircleButton(_theme)
-        {
-            Background = _theme.Accent,
-            NormalBackground = _theme.Accent,
-            HoverBackground = _theme.AccentHover,
-            PressedBackground = _theme.AccentPressed,
-            FocusRingBrush = _theme.FocusRing,
-            Radius = 8,
-            Width = 104,
-            Height = 32,
-            Padding = new Thickness(10, 0, 10, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20, 0, 0, 0),
-            Child = _updateLabel,
-        };
-        AutomationProperties.SetName(_updateButton, _updateLabel.Text);
-        _updateButton.Click += async (_, _) => await OnUpdateButtonAsync();
-
-        var grid = new Grid { MinHeight = 66, Margin = new Thickness(20, 0, 20, 0) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(left);
-        Grid.SetColumn(_updateButton, 1);
-        grid.Children.Add(_updateButton);
+        var row = ClickableRow(left, () => { _ = OnUpdateButtonAsync(); }, _updateLabel);
+        AutomationProperties.SetName(row, Loc.T("Software Update"));
 
         _updateNotes = new TextBlock
         {
@@ -196,7 +162,7 @@ internal sealed partial class SettingsWindow
         };
         Typo.Crisp(_updateNotes);
         var wrap = new StackPanel();
-        wrap.Children.Add(grid);
+        wrap.Children.Add(row);
         wrap.Children.Add(_updateNotes);
 
         if (UpdateChecker.Cached is { } cached) ApplyUpdateResult(cached);
@@ -205,47 +171,35 @@ internal sealed partial class SettingsWindow
 
     UIElement BuildRepoRow()
     {
-        var left = LabelStack(Loc.T("GitHub Repository"), Loc.T("View source code"), _font, _text, _subtle);
+        var left = LabelStack(Loc.T("GitHub Repository"), null, _font, _text, _subtle);
         var glyph = new TextBlock
         {
             Text = "\uE8A7",
             FontFamily = Typo.Icons,
             FontSize = 13,
             Foreground = _theme.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var button = new SquircleButton(_theme)
-        {
-            Width = 32,
-            Height = 32,
-            Radius = 8,
-            Background = Brushes.Transparent,
-            NormalBackground = Brushes.Transparent,
-            HoverBackground = _theme.CloseHover,
-            PressedBackground = _theme.RowPressed,
-            ToolTip = AppInfo.RepositoryUrl,
-            Child = glyph,
-        };
-        AutomationProperties.SetName(button, Loc.T("GitHub Repository"));
-        AutomationProperties.SetHelpText(button, Loc.T("View source code"));
-        button.Click += (_, _) =>
+        Typo.Crisp(glyph);
+        // 去掉右侧小图标按钮：整行可点直接打开仓库，右侧保留 ↗ 提示可跳转。
+        var row = ClickableRow(left, () =>
         {
             try
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppInfo.RepositoryUrl) { UseShellExecute = true })?.Dispose();
             }
             catch (Exception ex) { Log.Error(ex, "Opening the GitHub repository"); }
-        };
-        return ControlRow(left, button);
+        }, glyph);
+        AutomationProperties.SetName(row, Loc.T("GitHub Repository"));
+        AutomationProperties.SetHelpText(row, Loc.T("View source code"));
+        return row;
     }
 
     void SetUpdateButton(bool enabled, string text)
     {
-        _updateButton.IsEnabled = enabled;
-        _updateButton.Opacity = enabled ? 1 : 0.5;
         _updateLabel.Text = text;
-        AutomationProperties.SetName(_updateButton, text);
+        _updateLabel.Opacity = enabled ? 1 : 0.5;
+        AutomationProperties.SetName(_updateLabel, text);
     }
 
     void ApplyUpdateResult(UpdateCheckResult result)

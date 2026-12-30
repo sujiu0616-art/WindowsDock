@@ -405,6 +405,7 @@ internal sealed class DockWindow : Window
 
     // Drag state: reordering / removing a pinned icon, and dropping a file on the dock
     Point _pressPos;
+    int _pressClickCount;
     bool _dragging;
     int _entryCount = -1;    // 上一帧的图标数量：变化了才让玻璃窗口收缩宽度
     bool _dragRemove;
@@ -1860,8 +1861,10 @@ internal sealed class DockWindow : Window
         // 用静止几何 `OverFixed` 判断，不用随放大动画变化的命中结果，否则指针在左缘会放大/静止来回抖。
         bool pointerOnStart = _hovered && _pointer is double hoverPtr && _layout.OverFixed(hoverPtr);
         // 不看 _launchpadOpen：启动台现在是悬浮面板，不盖 Dock，指针移上来就该放大（见 OnLaunchpadOpenChanged）。
-        double magnifyTarget = _hovered && !pointerOnStart && _hide < 0.02 && !_menuOpen && !_dragging ? 1 : 0;
-        _magnify = Approach(_magnify, magnifyTarget, dt, magnifyTarget > _magnify ? 0.045 : 0.075);
+        // 关闭「指针经过时放大图标」时放大动画整体停用（不只是图标尺寸），玻璃板和命中区也不跟着悬停变化。
+        bool magnificationEnabled = _config.Settings.Magnification;
+        double magnifyTarget = magnificationEnabled && _hovered && !pointerOnStart && _hide < 0.02 && !_menuOpen && !_dragging ? 1 : 0;
+        _magnify = magnificationEnabled ? Approach(_magnify, magnifyTarget, dt, magnifyTarget > _magnify ? 0.045 : 0.075) : 0;
         // 顶部呼吸的平滑：Bounce 是条抛物线，直接把原始值喂给布局，相邻图标每帧都会跳一下，
         // 而且 pointer 跟着跳会让整排左右晃。这里先指数逼近成 _breath / _breathPtr 再交给帧。
         // 只要还有图标在跳（Launch 启动中 / Attention 有通知），就让中心图标一直呼吸，
@@ -2110,7 +2113,8 @@ internal sealed class DockWindow : Window
             // 之间抽动 —— 而且分层窗口的整窗重绘把帧率压在 ~32fps，每帧只挪 0.2px，这就是用户报的
             // "两侧图标呼吸发抖"。跨过设备像素门槛（现在约 4.1px）之后，邻居看到的才是呼吸本身。
             breatheIndex, _breath, 0.8692);
-        _breathe = _breath * _m.IconSize;
+        // 呼吸只让图标放大时，玻璃板才跟着左右张开；关闭悬停放大后图标不再缩放，玻璃板也不能再单独胀缩。
+        _breathe = _config.Settings.Magnification ? _breath * _m.IconSize : 0;
 
         _hoverIndex = -1;
         if (_hovered && _pointer is double p && _hide < 0.02 && !_menuOpen && !_dragging)
@@ -2236,7 +2240,7 @@ internal sealed class DockWindow : Window
     void UpdateHitZone()
     {
         double top = _m.EdgeGap + _plateThickness;
-        if (_hovered || _magnify > 0.001)
+        if (_config.Settings.Magnification && (_hovered || _magnify > 0.001))
         {
             double tallest = _layout.Sizes.Length > 0 ? _layout.Sizes.Max() : _m.IconSize;
             // 只比板沿多留 4 DIU：岛让位后紧贴在板/图标下方 5.4 DIU，命中区不能探进岛顶把点击吞掉。
@@ -2390,6 +2394,7 @@ internal sealed class DockWindow : Window
         _startOpenAtPress = item.IsStart && StartMenu.IsOpen(_foregroundAtPress);
         _pressed = item;
         _pressPos = e.GetPosition(_canvas);
+        _pressClickCount = e.ClickCount;
         _views[item].SetPressed(true);
         CaptureMouse();
         e.Handled = true;
@@ -2405,8 +2410,13 @@ internal sealed class DockWindow : Window
         if (_views.TryGetValue(pressed, out var view)) view.SetPressed(false);
         ReleaseMouseCapture();
 
+        // 2026-12-30 用户："dock也改双击启动 单击容易误触"：与启动台一致，左键必须双击才生效，
+        // 第一次单击只吞掉事件（保留拖动/右键/中键行为），避免误触直接启动应用。
         if (_dragging) FinishDrag(pressed, e.GetPosition(_canvas));
-        else if (AppAt(e) == pressed) OnItemClicked(pressed);
+        else if (AppAt(e) == pressed)
+        {
+            if (_pressClickCount >= 2) OnItemClicked(pressed);
+        }
         else SetHovered(false);
         e.Handled = true;
     }
@@ -3826,7 +3836,7 @@ internal sealed class DockWindow : Window
         snapshot.CopyFrom(settings);
         Theme.SetMode(settings.Theme);
         Loc.Init(settings.Language);
-        GlassStyle.Configure(settings.DockGlassTransparency, settings.DockRimStrength, settings.DockRimGradient);
+        GlassStyle.Configure(settings.DockGlassTransparency, settings.DockRimStrength, settings.DockRimGradient, settings.DockEndThicknessFade, settings.DockEndThicknessGradient);
         TintFader.PeriodMs = settings.GlassTransitionMs;
         _m = BuildMetrics();
 

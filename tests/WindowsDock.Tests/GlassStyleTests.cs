@@ -220,6 +220,36 @@ public class GlassStyleTests
     }
 
     [Fact]
+    public void Dock_end_thickness_softly_fades_into_the_plate()
+    {
+        // 2026-12-30 用户："左右端也需要厚度"（玻璃侧壁/倒角，不是描边），随后要求"上下左右协同"：
+        // 宽软厚度层沿整圈 squircle 从外沿向内单调衰减到 0。
+        Assert.Equal(1.0, GlassStyle.DockEndThicknessCurve(0), 6);
+        Assert.Equal(0.0, GlassStyle.DockEndThicknessCurve(1), 6);
+        double prev = 1;
+        for (int i = 1; i <= 16; i++)
+        {
+            double cur = GlassStyle.DockEndThicknessCurve(i / 16.0);
+            Assert.True(cur < prev, $"侧壁厚度应向内连续衰减：{cur} vs {prev}");
+            prev = cur;
+        }
+        Assert.True(GlassStyle.DockEndThicknessDark > 0x30 && GlassStyle.DockEndThicknessLight > 0x30);
+        // 2026-12-30 用户："渐隐这个也要能调节"——0 = 不画，100% = 当前默认带宽，200% = 双倍宽。
+        Assert.Equal(0, GlassStyle.DockEndThicknessBand(16, 0));
+        double normal = GlassStyle.DockEndThicknessBand(16, 1.0);
+        Assert.InRange(normal, 8, 16);
+        Assert.Equal(normal * 2, GlassStyle.DockEndThicknessBand(16, 2.0), 6);
+        // 2026-12-30 用户："渐变程度也需要能调整" / "上限应该是200%"：
+        // 100% = 指数 1.7（默认），0 = 整圈等厚，200 = 指数 3.4（更迅速衰减）。
+        Assert.Equal(1.0, GlassStyle.DockEndThicknessCurve(0.5, 0), 6);
+        Assert.Equal(1.0, GlassStyle.DockEndThicknessCurve(1.0, 0), 6);
+        Assert.Equal(Math.Pow(0.5, 1.7 * 0.5), GlassStyle.DockEndThicknessCurve(0.5, 0.5), 6);
+        Assert.Equal(Math.Pow(0.5, 1.7 * 2), GlassStyle.DockEndThicknessCurve(0.5, 2), 6);
+        Assert.True(GlassStyle.DockEndThicknessCurve(0.5, 2) < GlassStyle.DockEndThicknessCurve(0.5, 1));
+        Assert.True(GlassStyle.DockEndThicknessCurve(0.7, 0.5) < GlassStyle.DockEndThicknessCurve(0.3, 0.5));
+    }
+
+    [Fact]
     public void Rim_stroke_follows_the_measured_curve()
     {
         // 实测标尺归一化：左上最亮、左下最暗；玻璃描边与图标反差描边共用同一套标尺。

@@ -136,17 +136,18 @@ internal sealed partial class SettingsWindow : Window
         content.Children.Add(_pageTitle);
 
         // ── 外观 ─────────────────────────────────────────────
+        // 按统一风格精简：行内只留标题 + 右侧控件，删掉说明小字；拆成「外观」「玻璃」两张卡。
         UIElement themeRow = BuildThemeRow();
         UIElement ratioRow = null!;
         UIElement iconRow = null!;
-        ratioRow = BuildSliderRow(Loc.T("Magnification ratio"), Loc.T("How much an icon grows under the pointer"), 100, 200,
+        ratioRow = BuildSliderRow(Loc.T("Magnification ratio"), null, 100, 200,
             Math.Clamp(Math.Round(_settings.MagnificationRatio * 100), 100, 200), "%",
             v =>
             {
                 _settings.SetMagnificationRatio(v / 100.0);
                 ScheduleApply();
             }, out var ratioSlider, out var ratioInput);
-        iconRow = BuildSliderRow(Loc.T("Icon size"), Loc.T("Resting size of Dock icons"), 24, 96, _settings.IconSize, "px",
+        iconRow = BuildSliderRow(Loc.T("Icon size"), null, 24, 96, _settings.IconSize, "px",
             v =>
             {
                 double ratio = Math.Clamp(ratioSlider.Value / 100.0, DockSettings.MinMagnificationRatio, DockSettings.MaxMagnificationRatio);
@@ -157,147 +158,227 @@ internal sealed partial class SettingsWindow : Window
                 ScheduleApply();
             }, out _, out _);
 
+        var ratioDivider = DividerLine();
+        void RefreshRatioRow()
+        {
+            var visibility = _settings.Magnification ? Visibility.Visible : Visibility.Collapsed;
+            ratioRow.Visibility = visibility;
+            ratioDivider.Visibility = visibility;
+        }
         UIElement magnifyRow = BuildToggleRow(Loc.T("Magnify icons under the pointer"), null, _settings.Magnification, v =>
         {
             _settings.Magnification = v;
-            SetRowEnabled(ratioRow, v);
+            RefreshRatioRow();
         });
-        SetRowEnabled(ratioRow, _settings.Magnification);
+        RefreshRatioRow();
 
         // 影响观感的可调项（2026-12-30 用户："把 dock 中间透明的比例调大 / 写进设置 用户能自己调节"）：
-        // 和上面的主题、图标尺寸一起放在外观页，滑块拖动 40ms 防抖后实时预览并落配置。
-        UIElement glassClearRow = BuildSliderRow(Loc.T("Dock glass center transparency"),
-            Loc.T("How transparent the middle band of the Dock glass is (the top and bottom edges stay denser)"),
+        // 术语偏开发，按评审收进默认折叠的「高级外观」，并提供「恢复默认」；滑块仍 40ms 防抖实时预览。
+        UIElement glassClearRow = BuildSliderRow(Loc.T("Dock glass center transparency"), null,
             0, 100, _settings.DockGlassTransparency, "%", v =>
             {
                 _settings.DockGlassTransparency = Math.Round(v);
                 ScheduleApply();
-            }, out _, out _);
-        UIElement glassTransitionRow = BuildSliderRow(Loc.T("Glass tone transition"),
-            Loc.T("How long the Dock glass takes to follow a change in the brightness behind it (milliseconds)"),
+            }, out var glassClearSlider, out _);
+        UIElement glassTransitionRow = BuildSliderRow(Loc.T("Glass tone transition"), null,
             300, 3000, _settings.GlassTransitionMs, "ms", v =>
             {
                 _settings.GlassTransitionMs = Math.Round(v);
                 ScheduleApply();
-            }, out _, out _);
-        UIElement dockRimRow = BuildSliderRow(Loc.T("Dock edge rim brightness"),
-            Loc.T("Brightness of the two gradient rim lines at the top and bottom of the Dock glass"),
+            }, out var glassTransitionSlider, out _);
+        UIElement dockRimRow = BuildSliderRow(Loc.T("Dock edge rim brightness"), null,
             0, 200, _settings.DockRimStrength, "%", v =>
             {
                 _settings.DockRimStrength = Math.Round(v);
                 ScheduleApply();
-            }, out _, out _);
-        UIElement dockRimGradientRow = BuildSliderRow(Loc.T("Dock edge rim gradient"),
-            Loc.T("How much the two rim lines fade from the middle toward both ends (0 = even line, 100 = ends fade out)"),
+            }, out var dockRimSlider, out _);
+        UIElement dockRimGradientRow = BuildSliderRow(Loc.T("Dock edge rim gradient"), null,
             0, 100, _settings.DockRimGradient, "%", v =>
             {
                 _settings.DockRimGradient = Math.Round(v);
                 ScheduleApply();
-            }, out _, out _);
+            }, out var dockRimGradientSlider, out _);
+        UIElement dockEndFadeRow = BuildSliderRow(Loc.T("Dock glass thickness fade"), null,
+            0, 200, _settings.DockEndThicknessFade, "%", v =>
+            {
+                _settings.DockEndThicknessFade = Math.Round(v);
+                ScheduleApply();
+            }, out var dockEndFadeSlider, out _);
+        UIElement dockThicknessGradientRow = BuildSliderRow(Loc.T("Dock glass thickness gradient"), null,
+            0, 200, _settings.DockEndThicknessGradient, "%", v =>
+            {
+                _settings.DockEndThicknessGradient = Math.Round(v);
+                ScheduleApply();
+            }, out var dockThicknessGradientSlider, out _);
 
-        var appearance = Section(Loc.T("Appearance"), themeRow, iconRow, magnifyRow, ratioRow,
-            glassClearRow, glassTransitionRow, dockRimRow, dockRimGradientRow);
+        void ResetAdvancedAppearance()
+        {
+            var defaults = new DockSettings();
+            glassClearSlider.SetValue(defaults.DockGlassTransparency, notify: true);
+            glassTransitionSlider.SetValue(defaults.GlassTransitionMs, notify: true);
+            dockRimSlider.SetValue(defaults.DockRimStrength, notify: true);
+            dockRimGradientSlider.SetValue(defaults.DockRimGradient, notify: true);
+            dockEndFadeSlider.SetValue(defaults.DockEndThicknessFade, notify: true);
+            dockThicknessGradientSlider.SetValue(defaults.DockEndThicknessGradient, notify: true);
+            ApplyNow();
+        }
+
+        var appearanceBody = new StackPanel();
+        appearanceBody.Children.Add(themeRow);
+        appearanceBody.Children.Add(DividerLine());
+        appearanceBody.Children.Add(iconRow);
+        appearanceBody.Children.Add(DividerLine());
+        appearanceBody.Children.Add(magnifyRow);
+        appearanceBody.Children.Add(ratioDivider);
+        appearanceBody.Children.Add(ratioRow);
+
+        var advancedContent = new StackPanel { Visibility = Visibility.Collapsed };
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(glassClearRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(glassTransitionRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(dockRimRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(dockRimGradientRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(dockEndFadeRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(dockThicknessGradientRow);
+        advancedContent.Children.Add(DividerLine());
+        advancedContent.Children.Add(ActionRow(Loc.T("Restore defaults"), ResetAdvancedAppearance));
+
+        var advancedChevron = new TextBlock
+        {
+            Text = "\uE76C",
+            FontFamily = Typo.Icons,
+            FontSize = 12,
+            Foreground = _theme.Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Typo.Crisp(advancedChevron);
+        bool advancedOpen = false;
+        var advancedHeader = ClickableRow(LabelStack(Loc.T("Advanced appearance"), null, _font, _text, _subtle), () =>
+        {
+            advancedOpen = !advancedOpen;
+            advancedContent.Visibility = advancedOpen ? Visibility.Visible : Visibility.Collapsed;
+            advancedChevron.Text = advancedOpen ? "\uE70D" : "\uE76C";
+        }, advancedChevron);
+        var advancedBody = new StackPanel();
+        advancedBody.Children.Add(advancedHeader);
+        advancedBody.Children.Add(advancedContent);
+
+        var appearance = Cards(
+            Section(Loc.T("Appearance"), appearanceBody),
+            Section(Loc.T("Advanced appearance"), advancedBody));
 
         // ── 程序坞 ───────────────────────────────────────────
-        UIElement residentRow = null!, revealRow = null!, edgeGapRow = null!;
-        FrameworkElement exitStyleRow = null!;
-        residentRow = BuildToggleRow(Loc.T("Keep resident when a window is maximized"),
-            Loc.T("When Auto Hide is off: keep the Dock visible while windows are maximized and reserve its space. Turn off to keep it visible only on the desktop."),
-            _settings.ResidentOnMaximized, v =>
-            {
-                _settings.ResidentOnMaximized = v;
-                RefreshDockRows();
-            });
-        revealRow = BuildToggleRow(Loc.T("Allow edge reveal while only on desktop"),
-            Loc.T("Only applies to desktop-only mode: hovering the screen edge temporarily shows the Dock above windows without reserving space."),
-            _settings.DesktopEdgeReveal, v => _settings.DesktopEdgeReveal = v);
+        // 2026-12-30 按评审重构：拆成「位置」「显示方式」两张卡；显示逻辑合成一个三选一模式，
+        // 只有「仅桌面显示」才展开临时呼出 / 退场方式（不再用置灰控件，避免歧义和长说明文字）。
         double initialGap = _settings.DesktopEdgeGap ?? Math.Max(0, Math.Round(_settings.IconSize * 0.09));
-        edgeGapRow = BuildSliderRow(Loc.T("Distance from screen edge"),
-            Loc.T("Distance between the Dock plate and the screen edge (with a same-edge taskbar: taskbar thickness + this distance)."),
+        UIElement edgeGapRow = BuildSliderRow(Loc.T("Distance from screen edge"), null,
             0, 40, initialGap, "px", v =>
             {
                 _settings.DesktopEdgeGap = Math.Round(v);
                 ScheduleApply();
             }, out _, out _);
-        exitStyleRow = BuildDesktopExitStyleRow();
+        UIElement revealRow = null!;
+        FrameworkElement exitStyleRow = null!;
+        Border revealDivider = null!, exitDivider = null!;
         void RefreshDockRows()
         {
-            // 从属项统一置灰不隐藏：高度稳定，不把下方内容顶来顶去。
-            bool auto = _settings.AutoHide;
-            SetRowEnabled(residentRow, !auto);
-            bool desktopOnly = !auto && !_settings.ResidentOnMaximized;
-            SetRowEnabled(revealRow, desktopOnly);
-            SetRowEnabled(exitStyleRow, desktopOnly);
+            bool desktopOnly = !_settings.AutoHide && !_settings.ResidentOnMaximized;
+            var visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
+            revealRow.Visibility = visibility;
+            exitStyleRow.Visibility = visibility;
+            revealDivider.Visibility = visibility;
+            exitDivider.Visibility = visibility;
         }
-        var dockRows = new List<UIElement>
+        revealRow = BuildToggleRow(Loc.T("Reveal when touching the screen edge"), null,
+            _settings.DesktopEdgeReveal, v => _settings.DesktopEdgeReveal = v);
+        exitStyleRow = BuildDesktopExitStyleRow();
+        var displayModeRow = BuildDisplayModeRow(RefreshDockRows);
+
+        var dockPositionRows = new List<UIElement>
         {
             BuildDockPositionRow(),
-            BuildToggleRow(Loc.T("Hide automatically"), Loc.T("Keep the Dock hidden until the pointer reaches the screen edge"),
-                _settings.AutoHide, v =>
-                {
-                    _settings.AutoHide = v;
-                    RefreshDockRows();
-                }),
-            residentRow,
-            revealRow,
             edgeGapRow,
-            exitStyleRow,
         };
         var displays = Displays.All();
         if (displays.Count > 1)
         {
-            dockRows.Add(BuildDisplayRow(displays));
-            dockRows.Add(BuildToggleRow(Loc.T("Follow the pointer to the top edge of another display"),
-                Loc.T("Show the Dock on the display whose top edge the pointer reaches"),
-                _settings.FollowPointer, v => _settings.FollowPointer = v));
+            dockPositionRows.Add(BuildDisplayRow(displays));
+            dockPositionRows.Add(BuildToggleRow(Loc.T("Follow the pointer to the top edge of another display"),
+                null, _settings.FollowPointer, v => _settings.FollowPointer = v));
         }
+        var dockPositionSection = Section(Loc.T("Position"), dockPositionRows.ToArray());
+
+        // 显示方式卡：收起时连同两条分隔线一起隐藏，卡片高度随内容收缩。
+        var displayBody = new StackPanel();
+        displayBody.Children.Add(displayModeRow);
+        revealDivider = new Border { Height = 1, Margin = new Thickness(20, 0, 20, 0), Background = _theme.DividerFade };
+        displayBody.Children.Add(revealDivider);
+        displayBody.Children.Add(revealRow);
+        exitDivider = new Border { Height = 1, Margin = new Thickness(20, 0, 20, 0), Background = _theme.DividerFade };
+        displayBody.Children.Add(exitDivider);
+        displayBody.Children.Add(exitStyleRow);
+        var dockDisplaySection = Section(Loc.T("Display"), displayBody);
+        dockDisplaySection.Margin = new Thickness(0, 12, 0, 0);
         RefreshDockRows();
-        var dockSection = Section(Loc.T("Dock"), dockRows.ToArray());
+        var dockPage = new StackPanel();
+        dockPage.Children.Add(dockPositionSection);
+        dockPage.Children.Add(dockDisplaySection);
 
         // ── 音乐灵动岛 ───────────────────────────────────────
         UIElement islandPositionRow = BuildIslandPositionRow();
-        var islandToggle = BuildToggleRow(Loc.T("Show the music island while something is playing"),
-            Loc.T("Show a compact now-playing island at the top while media is playing"),
+        var islandDivider = new Border { Height = 1, Margin = new Thickness(20, 0, 20, 0), Background = _theme.DividerFade };
+        void RefreshIslandRows()
+        {
+            var visibility = _settings.MusicIsland ? Visibility.Visible : Visibility.Collapsed;
+            islandPositionRow.Visibility = visibility;
+            islandDivider.Visibility = visibility;
+        }
+        var islandToggle = BuildToggleRow(Loc.T("Show the music island while something is playing"), null,
             _settings.MusicIsland, v =>
             {
                 _settings.MusicIsland = v;
-                SetRowEnabled(islandPositionRow, v);
+                RefreshIslandRows();
             });
-        SetRowEnabled(islandPositionRow, _settings.MusicIsland);
-        var islandSection = Section(Loc.T("Music island"), islandToggle, islandPositionRow);
+        RefreshIslandRows();
+        var islandBody = new StackPanel();
+        islandBody.Children.Add(islandToggle);
+        islandBody.Children.Add(islandDivider);
+        islandBody.Children.Add(islandPositionRow);
+        var islandSection = Section(Loc.T("Music island"), islandBody);
 
         // ── 游戏 ─────────────────────────────────────────────
         string shortcut = _settings.GameModeHotkey.Replace("+", " + ");
         var gameModeRows = new UIElement[]
         {
-            BuildToggleRow(Loc.T("Game Mode"),
-                Loc.T("Suppress notification bouncing (and keep the Dock from lingering for notifications)") + "\n" + Loc.T("Shortcut: {0}", shortcut),
+            BuildToggleRow(Loc.T("Do Not Disturb"), Loc.T("Shortcut: {0}", shortcut),
                 _settings.GameMode, v => _settings.GameMode = v),
-            BuildToggleRow(Loc.T("Turn Game Mode on while a full-screen app is in front"),
-                Loc.T("Turns on automatically while a full-screen app or a game recognised by Game Bar is in front"),
+            BuildToggleRow(Loc.T("Turn on automatically in full-screen apps"), null,
                 _settings.GameModeAuto, v => _settings.GameModeAuto = v),
         };
         var gameModeSection = Section(Loc.T("Gaming"), gameModeRows);
 
         // ── 启动台 ───────────────────────────────────────────
         var launchpadSection = Section(Loc.T("Launchpad"),
-            BuildToggleRow(Loc.T("Show suggestions at the top"),
-                Loc.T("Keep the most used apps in a Suggestions row above the categories"),
+            BuildToggleRow(Loc.T("Show suggestions at the top"), null,
                 _settings.LaunchpadSuggestions, v => _settings.LaunchpadSuggestions = v),
-            BuildCategoryOrderRow());
+            BuildCategoryOrderRow(),
+            ActionRow(Loc.T("Add app to Launchpad"), _addApp));
 
         // ── 系统 ─────────────────────────────────────────────
         var systemSection = Section(Loc.T("System"),
-            BuildToggleRow(Loc.T("Start with Windows"),
-                Loc.T("Launch {0} automatically when you sign in", AppInfo.Name), autoStart, v => _setAutoStart(v)),
-            BuildLanguageRow(),
-            ActionRow(Loc.T("Add app to Launchpad"), _addApp));
+            BuildToggleRow(Loc.T("Start with Windows"), null, autoStart, v => _setAutoStart(v)),
+            BuildLanguageRow());
 
         _contentHost = content;
         var pages = new (string Title, FrameworkElement Content)[]
         {
             (Loc.T("Appearance"), appearance),
-            (Loc.T("Dock"), dockSection),
+            (Loc.T("Dock"), dockPage),
             (Loc.T("Music island"), islandSection),
             (Loc.T("Launchpad"), launchpadSection),
             (Loc.T("Gaming"), gameModeSection),
@@ -770,6 +851,19 @@ internal sealed partial class SettingsWindow : Window
 
     // ── 分组与行 ─────────────────────────────────────────────
 
+    /// <summary>多张卡片纵向排列，卡片间统一 12 DIU 间距。</summary>
+    FrameworkElement Cards(params FrameworkElement[] cards)
+    {
+        if (cards.Length == 1) return cards[0];
+        var stack = new StackPanel();
+        for (int i = 0; i < cards.Length; i++)
+        {
+            if (i > 0) cards[i].Margin = new Thickness(0, 12, 0, 0);
+            stack.Children.Add(cards[i]);
+        }
+        return stack;
+    }
+
     FrameworkElement Section(string heading, params UIElement[] rows)
     {
         var body = new StackPanel();
@@ -808,12 +902,12 @@ internal sealed partial class SettingsWindow : Window
         return group;
     }
 
-    static void SetRowEnabled(UIElement row, bool enabled)
+    Border DividerLine() => new()
     {
-        row.IsEnabled = enabled;
-        row.Opacity = enabled ? 1 : 0.45;
-        if (row is SquircleSurface surface) surface.Background = Brushes.Transparent;
-    }
+        Height = 1,
+        Margin = new Thickness(20, 0, 20, 0),
+        Background = _theme.DividerFade,
+    };
 
     static StackPanel LabelStack(string title, string? description, FontFamily font, Brush text, Brush muted, double titleSize = 14)
     {
@@ -847,9 +941,9 @@ internal sealed partial class SettingsWindow : Window
         return stack;
     }
 
-    FrameworkElement ControlRow(StackPanel left, FrameworkElement control, double minHeight = 66)
+    FrameworkElement ControlRow(StackPanel left, FrameworkElement control, double minHeight = 66, Action? onClick = null)
     {
-        var grid = new Grid { MinHeight = minHeight };
+        var grid = new Grid { MinHeight = minHeight, Background = Brushes.Transparent };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         left.VerticalAlignment = VerticalAlignment.Center;
@@ -868,7 +962,56 @@ internal sealed partial class SettingsWindow : Window
         };
         host.MouseEnter += (_, _) => { if (host.IsEnabled) host.Background = _theme.RowTint; };
         host.MouseLeave += (_, _) => host.Background = Brushes.Transparent;
+        if (onClick is not null)
+        {
+            host.Cursor = Cursors.Hand;
+            host.MouseLeftButtonUp += (_, e) =>
+            {
+                if (!host.IsEnabled) return;
+                e.Handled = true;
+                onClick();
+            };
+        }
         return host;
+    }
+
+    /// <summary>
+    /// 整行可点的动作行（版本复制 / 打开仓库 / 软件更新等）：不再单独放小按钮，
+    /// 行本身是透明按钮，整行悬停高亮、手型光标、点击执行；<paramref name="trailing"/> 仅作纯文字提示。
+    /// </summary>
+    FrameworkElement ClickableRow(FrameworkElement content, Action onClick, FrameworkElement? trailing = null, double minHeight = 66)
+    {
+        var grid = new Grid { MinHeight = minHeight, Background = Brushes.Transparent };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(content);
+        if (trailing is not null)
+        {
+            trailing.VerticalAlignment = VerticalAlignment.Center;
+            if (trailing is FrameworkElement fe) fe.IsHitTestVisible = false;
+            trailing.Margin = new Thickness(16, 0, 0, 0);
+            Grid.SetColumn(trailing, 1);
+            grid.Children.Add(trailing);
+        }
+        var row = new SquircleButton(_theme)
+        {
+            Background = Brushes.Transparent,
+            NormalBackground = Brushes.Transparent,
+            HoverBackground = _theme.RowTint,
+            PressedBackground = _theme.RowHover,
+            Radius = 12,
+            Margin = new Thickness(6, 2, 6, 2),
+            Padding = new Thickness(14, 0, 14, 0),
+            Cursor = Cursors.Hand,
+            Child = grid,
+        };
+        row.Click += (_, _) =>
+        {
+            FlushApply();
+            onClick();
+        };
+        return row;
     }
 
     FrameworkElement BuildToggleRow(string title, string? description, bool value, Action<bool> set)
@@ -883,7 +1026,7 @@ internal sealed partial class SettingsWindow : Window
             set(toggle.IsChecked);
             ApplyNow();
         };
-        return ControlRow(left, toggle);
+        return ControlRow(left, toggle, onClick: () => { if (toggle.IsEnabled) toggle.IsChecked = !toggle.IsChecked; });
     }
 
     FrameworkElement BuildSliderRow(string title, string? description, double min, double max, double value, string unit,
@@ -896,7 +1039,7 @@ internal sealed partial class SettingsWindow : Window
             Maximum = max,
             Step = 1,
             Value = value,
-            Width = 140,
+            Width = 168,
         };
         AutomationProperties.SetName(slider, title);
         if (!string.IsNullOrWhiteSpace(description)) AutomationProperties.SetHelpText(slider, description);
@@ -941,16 +1084,17 @@ internal sealed partial class SettingsWindow : Window
         };
         valueInner.Children.Add(input);
         valueInner.Children.Add(unitLabel);
+        // 数值直接以纯文字贴在滑块右侧，不再套一个像按钮的圆角输入框；
+        // 非法输入改用红字 + 悬停范围提示反馈。
         var valueBox = new SquircleSurface
         {
-            Width = 68,
+            Width = 60,
             Height = 32,
-            Radius = 10,
-            Background = _theme.Field,
-            BorderBrush = _theme.Border,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 0, 6, 0),
-            Margin = new Thickness(12, 0, 0, 0),
+            Radius = 0,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Child = valueInner,
         };
@@ -969,7 +1113,7 @@ internal sealed partial class SettingsWindow : Window
         {
             if (invalid == on) return;
             invalid = on;
-            valueBox.BorderBrush = on ? _theme.Danger : _theme.Border;
+            box.Foreground = on ? _theme.Danger : _theme.Text;
             valueBox.ToolTip = on ? RangeHint() : null;
         }
         string CurrentText() => ((int)Math.Round(s.Value, MidpointRounding.AwayFromZero)).ToString();
@@ -1058,7 +1202,7 @@ internal sealed partial class SettingsWindow : Window
         {
             if (!_loading && combo.SelectedIndex >= 0) onPick(combo.SelectedIndex);
         };
-        return ControlRow(left, combo);
+        return ControlRow(left, combo, onClick: () => { if (combo.IsEnabled) combo.OpenDropDown(); });
     }
 
     /// <summary>
@@ -1070,9 +1214,7 @@ internal sealed partial class SettingsWindow : Window
     {
         const double rowHeight = 38, rowGap = 2, step = rowHeight + rowGap;
         var stack = new StackPanel { Margin = new Thickness(20, 14, 20, 14) };
-        stack.Children.Add(LabelStack(Loc.T("Category order"),
-            Loc.T("Drag a category up or down to change its order in the Launchpad. Suggestions stay at the top."),
-            _font, _text, _subtle));
+        stack.Children.Add(LabelStack(Loc.T("Category order"), Loc.T("Drag to reorder"), _font, _text, _subtle));
         var list = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Background = Brushes.Transparent };
         stack.Children.Add(list);
 
@@ -1153,14 +1295,16 @@ internal sealed partial class SettingsWindow : Window
                 Text = "\uE700", // Segoe Fluent Icons：拖动手柄（三横线）
                 FontFamily = Typo.Icons,
                 FontSize = 12,
-                Foreground = _theme.Muted,
+                Foreground = _theme.Text,
                 VerticalAlignment = VerticalAlignment.Center,
-                Opacity = 0.7,
+                Opacity = 0.6,
                 Margin = new Thickness(8, 0, 6, 0),
             };
             Grid.SetColumn(handle, 1);
             row.Children.Add(handle);
             AutomationProperties.SetName(row, AppCategories.DisplayName(category));
+            row.MouseEnter += (_, _) => { if (dragIndex < 0) row.Background = _theme.RowTint; };
+            row.MouseLeave += (_, _) => { if (dragIndex < 0) row.Background = Brushes.Transparent; };
 
             row.MouseLeftButtonDown += (_, e) =>
             {
@@ -1231,16 +1375,34 @@ internal sealed partial class SettingsWindow : Window
     FrameworkElement BuildDesktopExitStyleRow()
     {
         string title = Loc.T("Desktop exit style");
-        string desc = Loc.T("Only applies to desktop-only mode: how the Dock leaves after a maximized window hides it or edge reveal ends.");
         string[] styles = ["slide", "instant"];
         var labels = new[] { Loc.T("Slide out"), Loc.T("Instant hide") };
         int selected = Math.Max(0, Array.IndexOf(styles, DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle)));
-        return ComboRow(title, desc, labels, selected, i =>
+        return ComboRow(title, null, labels, selected, i =>
         {
             string style = styles[i];
             if (DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle) == style) return;
             _settings.DesktopExitStyle = style;
             ScheduleApply();
+        });
+    }
+
+    FrameworkElement BuildDisplayModeRow(Action onChanged)
+    {
+        string title = Loc.T("Display mode");
+        string[] keys = ["always", "desktop", "auto"];
+        var labels = new[] { Loc.T("Always shown"), Loc.T("Desktop only"), Loc.T("Auto hide") };
+        string CurrentMode() => _settings.AutoHide ? "auto" : (_settings.ResidentOnMaximized ? "always" : "desktop");
+        int selected = Math.Max(0, Array.IndexOf(keys, CurrentMode()));
+        // 和其他选项行统一用下拉框（不再用分段按钮），整行可点展开。
+        return ComboRow(title, null, labels, selected, i =>
+        {
+            if (keys[i] == CurrentMode()) return;
+            if (keys[i] == "always") { _settings.AutoHide = false; _settings.ResidentOnMaximized = true; }
+            else if (keys[i] == "desktop") { _settings.AutoHide = false; _settings.ResidentOnMaximized = false; }
+            else { _settings.AutoHide = true; }
+            ApplyNow();
+            onChanged();
         });
     }
 
@@ -1311,14 +1473,15 @@ internal sealed partial class SettingsWindow : Window
         });
     }
 
-    UIElement ActionRow(string text, Action action)
+    UIElement ActionRow(string text, Action action, Brush? foreground = null)
     {
         var label = new TextBlock
         {
             Text = text,
             FontFamily = _font,
             FontSize = 14,
-            Foreground = _theme.Text,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = foreground ?? _theme.Text,
             VerticalAlignment = VerticalAlignment.Center,
         };
         Typo.Crisp(label);
@@ -1327,36 +1490,12 @@ internal sealed partial class SettingsWindow : Window
             Text = "\uE76C",
             FontFamily = Typo.Icons,
             FontSize = 12,
-            Foreground = _theme.Muted,
+            Foreground = foreground ?? _theme.Muted,
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
         };
         Typo.Crisp(chevron);
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(label);
-        Grid.SetColumn(chevron, 1);
-        grid.Children.Add(chevron);
-        var row = new SquircleButton(_theme)
-        {
-            Background = Brushes.Transparent,
-            NormalBackground = Brushes.Transparent,
-            HoverBackground = _theme.RowTint,
-            PressedBackground = _theme.RowHover,
-            Radius = 12,
-            MinHeight = 56,
-            Padding = new Thickness(14, 0, 14, 0),
-            Margin = new Thickness(6, 4, 6, 4),
-            Cursor = Cursors.Hand,
-            Child = grid,
-        };
+        var row = ClickableRow(label, action, chevron);
         AutomationProperties.SetName(row, text);
-        row.Click += (_, _) =>
-        {
-            FlushApply();
-            action();
-        };
         return row;
     }
 
