@@ -515,7 +515,7 @@ internal static class CommandLine
                 var spots = WindowList.Under(region);
                 lines.Add($"spots={spots.Count} " + string.Join(" | ", spots.Select(s => $"0x{s.Hwnd:X} {s.Rect.Width}x{s.Rect.Height}")));
                 var pool = new WindowCapturePool();
-                pool.Update(spots);
+                pool.Update(spots, region);
                 long until = Environment.TickCount64 + 3000;
                 bool any = false;
                 while (Environment.TickCount64 < until)

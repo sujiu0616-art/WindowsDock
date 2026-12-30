@@ -113,14 +113,26 @@ internal static class BackdropSample
     // 不再挂 WDA_EXCLUDEFROMCAPTURE，所以截图/录屏里玻璃里的窗口不会缺块。
 
     static readonly WindowCapturePool LivePool = new();
-    static WinSurface? _desk;
-    static IntPtr _deskHost;
-    static int _deskLeft, _deskTop;
-    static long _deskStamp;
-    static string _deskSig = "";
 
-    /// <summary>Dock 与岛都藏了：把所有 WGC 会话停掉。</summary>
-    public static void ReleaseLiveCaptures() => LivePool.ReleaseAll();
+    sealed class DeskStrip
+    {
+        public IntPtr Host;
+        public RECT Rect;
+        public byte[] Pixels = [];
+        public long Stamp;
+        public string Sig = "";
+    }
+
+    const int DeskStripPad = 32;
+    const int MaxDeskStrips = 2;
+    static readonly List<DeskStrip> DeskStrips = new(MaxDeskStrips);
+
+    /// <summary>Dock 与岛都藏了：把所有 WGC 会话停掉，顺手清理已关闭窗口的缓存表面。</summary>
+    public static void ReleaseLiveCaptures()
+    {
+        LivePool.ReleaseAll();
+        TrimWinSurfaces();
+    }
 
     static bool GrabWgc(RECT r, byte[] pixels)
     {
@@ -130,54 +142,136 @@ internal static class BackdropSample
         pixels.AsSpan(0, w * hgt * 4).Clear();
         if (!FillDesktop(r, pixels)) return false;
         var spots = WindowList.Under(r);
-        LivePool.Update(spots);
+        LivePool.Update(spots, r);
         if (spots.Count > 0) LivePool.WaitFirstFrames(spots, 45);
         for (int i = 0; i < spots.Count; i++)
         {
             var s = spots[i];
             if (LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out var cropRect, out var crop, out bool hasAlpha))
+            {
                 BlitCrop(pixels, w, hgt, r, cropRect, crop, hasAlpha);
+                // WGC 已经有帧：首帧兜底留下的整窗 PrintWindow DIB 可以立刻放掉
+                if (WinSurfaces.TryGetValue(s.Hwnd, out var ws)) DisposeSurface(s.Hwnd, ws);
+            }
             else
                 PrintWindowPixels(s.Hwnd, s.Rect, r, pixels);
         }
+        TrimWinSurfaces();
         return true;
     }
 
     static bool FillDesktop(RECT r, byte[] pixels)
     {
-        var s = EnsureDesktop(r);
-        if (s is null) return false;
-        int left = Math.Max(r.Left, _deskLeft), top = Math.Max(r.Top, _deskTop);
-        int right = Math.Min(r.Right, _deskLeft + s.W), bottom = Math.Min(r.Bottom, _deskTop + s.H);
-        if (right <= left || bottom <= top) return false;
-        int w = right - left, h = bottom - top;
+        IntPtr host = FindDesktopHost();
+        if (host == IntPtr.Zero) return false;
+        if (!GetWindowRect(host, out var wr) || wr.Width < 1 || wr.Height < 1) return false;
+        string sig = DesktopSignature(host, wr);
+        long now = Environment.TickCount64;
+
+        // 找覆盖 (r ∩ wr) 的新鲜条带缓存，命中则零 GDI 调用直接拷贝
+        int needL = Math.Max(r.Left, wr.Left), needT = Math.Max(r.Top, wr.Top);
+        int needR = Math.Min(r.Right, wr.Right), needB = Math.Min(r.Bottom, wr.Bottom);
+        if (needR <= needL || needB <= needT) return false;
+
+        DeskStrip? hit = null;
+        DeskStrip? fallback = null;
+        foreach (var s in DeskStrips)
+        {
+            if (s.Host == host && needL >= s.Rect.Left && needT >= s.Rect.Top && needR <= s.Rect.Right && needB <= s.Rect.Bottom)
+            {
+                fallback ??= s;
+                if (s.Sig == sig && now - s.Stamp < 5000) { hit = s; break; }
+            }
+        }
+
+        if (hit is null)
+        {
+            var sr = new RECT(
+                Math.Max(wr.Left, needL - DeskStripPad),
+                Math.Max(wr.Top, needT - DeskStripPad),
+                Math.Min(wr.Right, needR + DeskStripPad),
+                Math.Min(wr.Bottom, needB + DeskStripPad));
+            byte[]? captured = CaptureDesktopStrip(host, wr, sr);
+            if (captured is not null)
+            {
+                // 替换同区域的旧条带，或按最老淘汰，最多保留 Dock + 灵动岛两条
+                DeskStrip? reuse = null;
+                foreach (var s in DeskStrips)
+                {
+                    if (s.Rect.Left < sr.Right && s.Rect.Right > sr.Left && s.Rect.Top < sr.Bottom && s.Rect.Bottom > sr.Top)
+                    {
+                        reuse = s;
+                        break;
+                    }
+                }
+                if (reuse is null)
+                {
+                    if (DeskStrips.Count >= MaxDeskStrips)
+                    {
+                        int oldest = 0;
+                        for (int i = 1; i < DeskStrips.Count; i++)
+                            if (DeskStrips[i].Stamp < DeskStrips[oldest].Stamp) oldest = i;
+                        DeskStrips.RemoveAt(oldest);
+                    }
+                    reuse = new DeskStrip();
+                    DeskStrips.Add(reuse);
+                }
+                reuse.Host = host;
+                reuse.Rect = sr;
+                reuse.Pixels = captured;
+                reuse.Stamp = now;
+                reuse.Sig = sig;
+                hit = reuse;
+            }
+            else
+            {
+                hit = fallback;
+            }
+        }
+
+        if (hit is null) return false;
+        int w = needR - needL, h = needB - needT;
         for (int y = 0; y < h; y++)
-            Marshal.Copy(IntPtr.Add(s.Bits, ((top - _deskTop + y) * s.W + (left - _deskLeft)) * 4),
-                pixels, ((top - r.Top + y) * r.Width + (left - r.Left)) * 4, w * 4);
+            Buffer.BlockCopy(hit.Pixels, ((needT - hit.Rect.Top + y) * hit.Rect.Width + (needL - hit.Rect.Left)) * 4,
+                pixels, ((needT - r.Top + y) * r.Width + (needL - r.Left)) * 4, w * 4);
         return true;
     }
 
-    static WinSurface? EnsureDesktop(RECT r)
+    static byte[]? CaptureDesktopStrip(IntPtr host, RECT wr, RECT sr)
     {
-        IntPtr host = FindDesktopHost();
-        if (host == IntPtr.Zero) return null;
-        if (!GetWindowRect(host, out var wr) || wr.Width < 1 || wr.Height < 1) return null;
-        string sig = DesktopSignature(host, wr);
-        long now = Environment.TickCount64;
-        bool fresh = _desk is not null && _deskHost == host && _desk.W == wr.Width && _desk.H == wr.Height
-            && sig == _deskSig && now - _deskStamp < 5000;
-        if (!fresh)
+        int sw = sr.Width, sh = sr.Height;
+        if (sw < 1 || sh < 1) return null;
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) return null;
+        IntPtr dc = IntPtr.Zero, bmp = IntPtr.Zero, old = IntPtr.Zero;
+        try
         {
-            var s = EnsureWinSurface(host, wr.Width, wr.Height);
-            if (s is not null && PrintWindow(host, s.Dc, PW_RENDERFULLCONTENT))
-            {
-                _desk = s; _deskHost = host; _deskLeft = wr.Left; _deskTop = wr.Top;
-                _deskStamp = now; _deskSig = sig;
-            }
-            else if (!WinSurfaces.TryGetValue(host, out var cur) || !ReferenceEquals(cur, _desk))
-                return null;   // 桌面 PrintWindow 失败且没有仍有效的旧缓存：退回旧合成
+            dc = CreateCompatibleDC(screen);
+            if (dc == IntPtr.Zero) return null;
+            var bmi = new BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = wr.Width;
+            bmi.bmiHeader.biHeight = -wr.Height;   // 自上而下
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmp = CreateDIBSection(dc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (bmp == IntPtr.Zero || bits == IntPtr.Zero) return null;
+            old = SelectObject(dc, bmp);
+            if (!PrintWindow(host, dc, PW_RENDERFULLCONTENT)) return null;
+            GdiFlush();
+            byte[] buf = new byte[sw * sh * 4];
+            for (int y = 0; y < sh; y++)
+                Marshal.Copy(IntPtr.Add(bits, ((sr.Top - wr.Top + y) * wr.Width + (sr.Left - wr.Left)) * 4),
+                    buf, y * sw * 4, sw * 4);
+            return buf;
         }
-        return _desk;
+        finally
+        {
+            if (old != IntPtr.Zero) SelectObject(dc, old);
+            if (bmp != IntPtr.Zero) DeleteObject(bmp);
+            if (dc != IntPtr.Zero) DeleteDC(dc);
+            ReleaseDC(IntPtr.Zero, screen);
+        }
     }
 
     static IntPtr FindDesktopHost()

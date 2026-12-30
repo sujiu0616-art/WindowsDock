@@ -26,7 +26,7 @@ internal static class WindowList
     const long WS_EX_TRANSPARENT = 0x20;
     const long WS_EX_LAYERED = 0x80000;
     const int LWA_ALPHA = 0x2;
-    const int MaxWindows = 8;
+    const int MaxWindows = 4;
 
     [DllImport("user32.dll")]
     static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -67,7 +67,7 @@ internal static class WindowList
         return GetWindowRect(hwnd, out rect) && rect.Width > 0 && rect.Height > 0;
     }
 
-    /// <summary>region 里能看见的应用窗口，从底到顶排列，最多 8 个。</summary>
+    /// <summary>region 里能看见的应用窗口，从底到顶排列，最多 4 个。</summary>
     public static List<WindowSpot> Under(RECT region)
     {
         uint me = (uint)Environment.ProcessId;
@@ -93,7 +93,8 @@ internal static class WindowList
             bool covers = r.Left <= region.Left && r.Top <= region.Top && r.Right >= region.Right && r.Bottom >= region.Bottom;
             // 规则同 Godrez：不透明窗口盖满区域就到此为止（它下面的都看不见），但还是把它自己抓进来
             topDown.Add(new WindowSpot(h, r));
-            return !(covers && (ex & WS_EX_LAYERED) == 0 && topDown.Count >= MaxWindows);
+            if (covers && (ex & WS_EX_LAYERED) == 0) return false;
+            return topDown.Count < MaxWindows;
         }, IntPtr.Zero);
 
         // EnumWindows 从顶到底；合成要按底到顶叠
@@ -153,6 +154,8 @@ internal sealed class WindowCapturePool
     const int D3D11_CPU_ACCESS_READ = 0x20000;
     const int D3D11_MAP_READ = 1;
     const long StaleMs = 1200;   // Dock 玻璃与灵动岛玻璃先后调用，窗口短暂没被某一方需要不能马上停掉
+    const int CropPad = 32;      // 裁剪区外扩余量，避免动画/微调时频繁重建纹理
+    const int MaxSlotsPerWindow = 2; // 最多同时服务 Dock 与灵动岛两个独立条带
 
     static readonly Guid IidSession3 = new("F2CDD966-22AE-5EA1-9596-3A289344C3BE");
     static readonly Guid IidDxgiInterfaceAccess = new("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1");
@@ -211,6 +214,27 @@ internal sealed class WindowCapturePool
     static T Fn<T>(IntPtr com, int slot) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(com), slot * IntPtr.Size));
 
+    sealed class CropSlot
+    {
+        public int ReqX, ReqY, ReqW, ReqH;
+        public long LastWanted;
+
+        // 帧回调只拷进这一小块条带纹理（不再整窗复制）
+        public IntPtr Tex;
+        public int TexX, TexY, TexW, TexH;
+        public bool Fresh;
+
+        // staging 读回纹理与最近一次的裁片缓存
+        public IntPtr Staging;
+        public int StagingW, StagingH;
+        public byte[]? Crop;
+        public RECT CropRect;
+        public Box CropBox;
+        public int CropTexX, CropTexY, CropTexW, CropTexH;
+        public bool CropHasAlpha;
+        public bool CropValid;
+    }
+
     sealed class Entry
     {
         public IntPtr Hwnd;
@@ -221,22 +245,9 @@ internal sealed class WindowCapturePool
         public long LastWanted;
         public long StartedAt;
         public bool Dead;
-
-        // 帧回调拷出来的整窗纹理（窗口内容尺寸），以及"有新帧"标记
-        public IntPtr Tex;
-        public int TexW, TexH;
         public long FrameSeq;
-        public bool Fresh;
-
-        // staging 读回纹理与最近一次的裁片缓存
-        public IntPtr Staging;
-        public int StagingW, StagingH;
-        public byte[]? Crop;
-        public RECT CropRect;
-        public Box CropBox;
-        public int CropTexW, CropTexH;
-        public bool CropHasAlpha;
-        public bool CropValid;
+        public volatile bool HasFrame;
+        public readonly List<CropSlot> Slots = new(MaxSlotsPerWindow);
     }
 
     readonly object _gate = new();
@@ -257,21 +268,26 @@ internal sealed class WindowCapturePool
         }
     }
 
-    /// <summary>把当前区域需要的窗口告诉池子：该起的 WGC 会话起起来，长期没被需要或已销毁的停掉。</summary>
-    public void Update(IReadOnlyList<WindowSpot> wanted)
+    /// <summary>把当前区域需要的窗口告诉池子：该起的 WGC 会话起起来，裁剪区同步，长期没被需要或已销毁的停掉。</summary>
+    public void Update(IReadOnlyList<WindowSpot> wanted, RECT region)
     {
         if (_unsupported || !IsSupported) return;
         if (!EnsureDevice()) return;
         long now = Environment.TickCount64;
         var wantedSet = new HashSet<IntPtr>(wanted.Count);
-        var missing = new List<IntPtr>();
+        var active = new List<(Entry Entry, WindowSpot Spot)>(wanted.Count);
+        var missing = new List<WindowSpot>();
         lock (_gate)
         {
             foreach (var w in wanted)
             {
                 wantedSet.Add(w.Hwnd);
-                if (_entries.TryGetValue(w.Hwnd, out var e)) e.LastWanted = now;
-                else missing.Add(w.Hwnd);
+                if (_entries.TryGetValue(w.Hwnd, out var e))
+                {
+                    e.LastWanted = now;
+                    active.Add((e, w));
+                }
+                else missing.Add(w);
             }
             // 已销毁的窗口、或者好久没被任何一块玻璃需要的会话：停掉
             var close = new List<Entry>();
@@ -290,13 +306,23 @@ internal sealed class WindowCapturePool
                 foreach (var h in gone) _failedUntil.Remove(h);
             }
         }
-        foreach (var hwnd in missing)
+        if (active.Count > 0)
         {
-            lock (_gate) if (_failedUntil.ContainsKey(hwnd)) continue;
-            if (!IsWindow(hwnd)) continue;
+            lock (_d3dLock)
+            {
+                foreach (var (e, spot) in active)
+                {
+                    if (!e.Dead) EnsureSlot(e, spot.Rect, region, now);
+                }
+            }
+        }
+        foreach (var spot in missing)
+        {
+            lock (_gate) if (_failedUntil.ContainsKey(spot.Hwnd)) continue;
+            if (!IsWindow(spot.Hwnd)) continue;
             try
             {
-                if (Start(hwnd)) continue;
+                if (Start(spot, region, now)) continue;
             }
             catch (Exception ex)
             {
@@ -306,7 +332,7 @@ internal sealed class WindowCapturePool
                     Log.Error(ex, "WindowCapture: WGC window start");
                 }
             }
-            lock (_gate) _failedUntil[hwnd] = now + 1500;
+            lock (_gate) _failedUntil[spot.Hwnd] = now + 1500;
         }
     }
 
@@ -362,8 +388,9 @@ internal sealed class WindowCapturePool
         }
     }
 
-    bool Start(IntPtr hwnd)
+    bool Start(WindowSpot spot, RECT region, long now)
     {
+        IntPtr hwnd = spot.Hwnd;
         var device = _winrtDevice;
         if (device is null) return false;
         GraphicsCaptureItem item;
@@ -382,7 +409,10 @@ internal sealed class WindowCapturePool
             Log.Info("WindowCapture: borderless capture unavailable, falling back to PrintWindow");
             return false;
         }
-        var e = new Entry { Hwnd = hwnd, Item = item, Pool = pool, Session = session, StartedAt = Environment.TickCount64 };
+        var e = new Entry { Hwnd = hwnd, Item = item, Pool = pool, Session = session, LastWanted = now, StartedAt = now };
+        var req = ComputeCropRequest(spot.Rect, region);
+        if (req.W > 0 && req.H > 0)
+            e.Slots.Add(new CropSlot { ReqX = req.X, ReqY = req.Y, ReqW = req.W, ReqH = req.H, LastWanted = now });
         TypedEventHandler<Direct3D11CaptureFramePool, object> handler = (s, _) => OnFrame(e, s);
         e.Handler = handler;
         pool.FrameArrived += handler;
@@ -396,6 +426,78 @@ internal sealed class WindowCapturePool
         }
         Log.Info($"WindowCapture: started WGC 0x{hwnd:X} {size.Width}x{size.Height}");
         return true;
+    }
+
+    static (int X, int Y, int W, int H) ComputeCropRequest(RECT winRect, RECT region)
+    {
+        var inter = Intersect(winRect, region);
+        if (inter.Width <= 0 || inter.Height <= 0) return (0, 0, 0, 0);
+        int sx = Math.Max(0, inter.Left - winRect.Left - CropPad);
+        int sy = Math.Max(0, inter.Top - winRect.Top - CropPad);
+        int ex = Math.Min(winRect.Width, inter.Right - winRect.Left + CropPad);
+        int ey = Math.Min(winRect.Height, inter.Bottom - winRect.Top + CropPad);
+        return (sx, sy, Math.Max(0, ex - sx), Math.Max(0, ey - sy));
+    }
+
+    void EnsureSlot(Entry e, RECT winRect, RECT region, long now)
+    {
+        for (int i = e.Slots.Count - 1; i >= 0; i--)
+        {
+            if (now - e.Slots[i].LastWanted > StaleMs)
+            {
+                ReleaseSlot(e.Slots[i]);
+                e.Slots.RemoveAt(i);
+            }
+        }
+        var inter = Intersect(winRect, region);
+        if (inter.Width <= 0 || inter.Height <= 0) return;
+        int needX = inter.Left - winRect.Left, needY = inter.Top - winRect.Top;
+        int needW = inter.Width, needH = inter.Height;
+
+        foreach (var s in e.Slots)
+        {
+            if (needX >= s.ReqX && needY >= s.ReqY
+                && needX + needW <= s.ReqX + s.ReqW
+                && needY + needH <= s.ReqY + s.ReqH)
+            {
+                s.LastWanted = now;
+                return;
+            }
+        }
+
+        var req = ComputeCropRequest(winRect, region);
+        if (req.W <= 0 || req.H <= 0) return;
+
+        // 同一块玻璃稍微超出原 32px 余量时原地扩框，避免新建第二个槽
+        foreach (var s in e.Slots)
+        {
+            bool overlaps = req.X < s.ReqX + s.ReqW && req.X + req.W > s.ReqX
+                && req.Y < s.ReqY + s.ReqH && req.Y + req.H > s.ReqY;
+            if (overlaps)
+            {
+                s.ReqX = req.X; s.ReqY = req.Y; s.ReqW = req.W; s.ReqH = req.H;
+                s.LastWanted = now;
+                return;
+            }
+        }
+
+        if (e.Slots.Count >= MaxSlotsPerWindow)
+        {
+            int oldest = 0;
+            for (int i = 1; i < e.Slots.Count; i++)
+                if (e.Slots[i].LastWanted < e.Slots[oldest].LastWanted) oldest = i;
+            ReleaseSlot(e.Slots[oldest]);
+            e.Slots.RemoveAt(oldest);
+        }
+        e.Slots.Add(new CropSlot { ReqX = req.X, ReqY = req.Y, ReqW = req.W, ReqH = req.H, LastWanted = now });
+    }
+
+    static void ReleaseSlot(CropSlot slot)
+    {
+        if (slot.Tex != IntPtr.Zero) { Marshal.Release(slot.Tex); slot.Tex = IntPtr.Zero; }
+        if (slot.Staging != IntPtr.Zero) { Marshal.Release(slot.Staging); slot.Staging = IntPtr.Zero; }
+        slot.Crop = null;
+        slot.CropValid = false;
     }
 
     void OnFrame(Entry e, Direct3D11CaptureFramePool sender)
@@ -415,17 +517,29 @@ internal sealed class WindowCapturePool
                     if (e.Dead) return;
                     var getDesc = Fn<GetDescFn>(srcTex, 10);
                     getDesc(srcTex, out var desc);
-                    int w = Math.Clamp((int)cs.Width, 1, (int)Math.Max(1u, desc.Width));
-                    int h = Math.Clamp((int)cs.Height, 1, (int)Math.Max(1u, desc.Height));
-                    if (e.Tex == IntPtr.Zero || e.TexW != w || e.TexH != h) CreateOwnTexture(e, w, h);
-                    if (e.Tex == IntPtr.Zero) return;
-                    var box = new Box { Left = 0, Top = 0, Front = 0, Right = (uint)w, Bottom = (uint)h, Back = 1 };
+                    int fw = Math.Clamp((int)cs.Width, 1, (int)Math.Max(1u, desc.Width));
+                    int fh = Math.Clamp((int)cs.Height, 1, (int)Math.Max(1u, desc.Height));
                     var copy = Fn<CopySubresourceRegionFn>(_context, 46);
-                    copy(_context, e.Tex, 0, 0, 0, 0, srcTex, 0, ref box);
-                    e.Fresh = true;
-                    if (e.FrameSeq == 0) Log.Info($"WindowCapture: first frame 0x{e.Hwnd:X} {w}x{h}");
+                    foreach (var slot in e.Slots)
+                    {
+                        int x0 = Math.Clamp(slot.ReqX, 0, fw);
+                        int y0 = Math.Clamp(slot.ReqY, 0, fh);
+                        int x1 = Math.Clamp(slot.ReqX + slot.ReqW, x0, fw);
+                        int y1 = Math.Clamp(slot.ReqY + slot.ReqH, y0, fh);
+                        int cw = x1 - x0, ch = y1 - y0;
+                        if (cw <= 0 || ch <= 0) continue;
+                        if (slot.Tex == IntPtr.Zero || slot.TexW != cw || slot.TexH != ch) CreateSlotTexture(slot, cw, ch);
+                        if (slot.Tex == IntPtr.Zero) continue;
+                        var box = new Box { Left = (uint)x0, Top = (uint)y0, Front = 0, Right = (uint)x1, Bottom = (uint)y1, Back = 1 };
+                        copy(_context, slot.Tex, 0, 0, 0, 0, srcTex, 0, ref box);
+                        slot.TexX = x0;
+                        slot.TexY = y0;
+                        slot.Fresh = true;
+                    }
+                    if (e.FrameSeq == 0) Log.Info($"WindowCapture: first frame 0x{e.Hwnd:X} {fw}x{fh}");
                     e.FrameSeq++;
-                    recreate = (uint)w != desc.Width || (uint)h != desc.Height;
+                    e.HasFrame = true;
+                    recreate = (uint)fw != desc.Width || (uint)fh != desc.Height;
                 }
                 if (recreate && cs.Width > 0 && cs.Height > 0)
                 {
@@ -476,9 +590,9 @@ internal sealed class WindowCapturePool
         finally { Marshal.Release(access); }
     }
 
-    void CreateOwnTexture(Entry e, int w, int h)
+    void CreateSlotTexture(CropSlot slot, int w, int h)
     {
-        if (e.Tex != IntPtr.Zero) { Marshal.Release(e.Tex); e.Tex = IntPtr.Zero; }
+        if (slot.Tex != IntPtr.Zero) { Marshal.Release(slot.Tex); slot.Tex = IntPtr.Zero; }
         var desc = new Texture2DDesc
         {
             Width = (uint)w, Height = (uint)h, MipLevels = 1, ArraySize = 1,
@@ -488,17 +602,17 @@ internal sealed class WindowCapturePool
         var create = Fn<CreateTexture2DFn>(_device, 5);
         if (create(_device, ref desc, IntPtr.Zero, out IntPtr tex) == 0 && tex != IntPtr.Zero)
         {
-            e.Tex = tex;
-            e.TexW = w;
-            e.TexH = h;
-            e.CropValid = false;
+            slot.Tex = tex;
+            slot.TexW = w;
+            slot.TexH = h;
+            slot.CropValid = false;
         }
     }
 
-    bool EnsureStaging(Entry e, int w, int h)
+    bool EnsureStaging(CropSlot slot, int w, int h)
     {
-        if (e.Staging != IntPtr.Zero && e.StagingW == w && e.StagingH == h) return true;
-        if (e.Staging != IntPtr.Zero) { Marshal.Release(e.Staging); e.Staging = IntPtr.Zero; }
+        if (slot.Staging != IntPtr.Zero && slot.StagingW == w && slot.StagingH == h) return true;
+        if (slot.Staging != IntPtr.Zero) { Marshal.Release(slot.Staging); slot.Staging = IntPtr.Zero; }
         var desc = new Texture2DDesc
         {
             Width = (uint)w, Height = (uint)h, MipLevels = 1, ArraySize = 1,
@@ -507,9 +621,9 @@ internal sealed class WindowCapturePool
         desc.SampleDesc = new SampleDesc { Count = 1, Quality = 0 };
         var create = Fn<CreateTexture2DFn>(_device, 5);
         if (create(_device, ref desc, IntPtr.Zero, out IntPtr tex) != 0 || tex == IntPtr.Zero) return false;
-        e.Staging = tex;
-        e.StagingW = w;
-        e.StagingH = h;
+        slot.Staging = tex;
+        slot.StagingW = w;
+        slot.StagingH = h;
         return true;
     }
 
@@ -528,7 +642,7 @@ internal sealed class WindowCapturePool
             {
                 foreach (var w in windows)
                 {
-                    if (_entries.TryGetValue(w.Hwnd, out var e) && !e.Dead && e.Tex == IntPtr.Zero && now - e.StartedAt < 500)
+                    if (_entries.TryGetValue(w.Hwnd, out var e) && !e.Dead && !e.HasFrame && now - e.StartedAt < 500)
                     {
                         pending = true;
                         break;
@@ -558,68 +672,88 @@ internal sealed class WindowCapturePool
 
         lock (_d3dLock)
         {
-            if (e.Tex == IntPtr.Zero) return false;
             int sx = inter.Left - winRect.Left, sy = inter.Top - winRect.Top;
-            int w = Math.Min(inter.Width, e.TexW - sx);
-            int h = Math.Min(inter.Height, e.TexH - sy);
-            if (w <= 0 || h <= 0) return false;
+            int ex = sx + inter.Width, ey = sy + inter.Height;
+            CropSlot? best = null;
+            long bestArea = 0;
+            int lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
+            foreach (var s in e.Slots)
+            {
+                if (s.Tex == IntPtr.Zero) continue;
+                int x0 = Math.Max(sx, s.TexX), y0 = Math.Max(sy, s.TexY);
+                int x1 = Math.Min(ex, s.TexX + s.TexW), y1 = Math.Min(ey, s.TexY + s.TexH);
+                if (x1 <= x0 || y1 <= y0) continue;
+                long area = (long)(x1 - x0) * (y1 - y0);
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = s;
+                    lx0 = x0; ly0 = y0; lx1 = x1; ly1 = y1;
+                }
+            }
+            if (best is null) return false;
+
+            int w = lx1 - lx0, h = ly1 - ly0;
             var box = new Box
             {
-                Left = (uint)sx, Top = (uint)sy, Front = 0,
-                Right = (uint)(sx + w), Bottom = (uint)(sy + h), Back = 1,
+                Left = (uint)(lx0 - best.TexX), Top = (uint)(ly0 - best.TexY), Front = 0,
+                Right = (uint)(lx1 - best.TexX), Bottom = (uint)(ly1 - best.TexY), Back = 1,
             };
-            var actual = new RECT(inter.Left, inter.Top, inter.Left + w, inter.Top + h);
-            if (!e.Fresh && e.CropValid && e.Crop is not null && e.Crop.Length == w * h * 4
-                && e.CropRect.Equals(actual) && e.CropBox.Left == box.Left && e.CropBox.Top == box.Top
-                && e.CropBox.Right == box.Right && e.CropBox.Bottom == box.Bottom
-                && e.CropTexW == e.TexW && e.CropTexH == e.TexH)
+            var actual = new RECT(winRect.Left + lx0, winRect.Top + ly0, winRect.Left + lx1, winRect.Top + ly1);
+            if (!best.Fresh && best.CropValid && best.Crop is not null && best.Crop.Length == w * h * 4
+                && best.CropRect.Equals(actual) && best.CropBox.Left == box.Left && best.CropBox.Top == box.Top
+                && best.CropBox.Right == box.Right && best.CropBox.Bottom == box.Bottom
+                && best.CropTexX == best.TexX && best.CropTexY == best.TexY
+                && best.CropTexW == best.TexW && best.CropTexH == best.TexH)
             {
-                cropRect = e.CropRect; pixels = e.Crop; hasAlpha = e.CropHasAlpha;
+                cropRect = best.CropRect; pixels = best.Crop; hasAlpha = best.CropHasAlpha;
                 return true;
             }
-            if (!EnsureStaging(e, w, h)) return false;
+            if (!EnsureStaging(best, w, h)) return false;
             var copy = Fn<CopySubresourceRegionFn>(_context, 46);
-            copy(_context, e.Staging, 0, 0, 0, 0, e.Tex, 0, ref box);
+            copy(_context, best.Staging, 0, 0, 0, 0, best.Tex, 0, ref box);
             var map = Fn<MapFn>(_context, 14);
-            if (map(_context, e.Staging, 0, D3D11_MAP_READ, 0, out var mapped) != 0 || mapped.Data == IntPtr.Zero) return false;
+            if (map(_context, best.Staging, 0, D3D11_MAP_READ, 0, out var mapped) != 0 || mapped.Data == IntPtr.Zero) return false;
             int bytes = w * h * 4;
-            if (e.Crop is null || e.Crop.Length != bytes) e.Crop = new byte[bytes];
+            if (best.Crop is null || best.Crop.Length != bytes) best.Crop = new byte[bytes];
             try
             {
                 for (int y = 0; y < h; y++)
-                    Marshal.Copy(IntPtr.Add(mapped.Data, (int)(y * mapped.RowPitch)), e.Crop, y * w * 4, w * 4);
+                    Marshal.Copy(IntPtr.Add(mapped.Data, (int)(y * mapped.RowPitch)), best.Crop, y * w * 4, w * 4);
             }
             finally
             {
                 var unmap = Fn<UnmapFn>(_context, 15);
-                unmap(_context, e.Staging, 0);
+                unmap(_context, best.Staging, 0);
             }
             // WGC 给普通窗口的 alpha 常常全是 0：那是有内容的窗口，按不透明处理；
             // alpha 全 0 且颜色也全 0 才是真透明的浮层，保留 alpha=0（混合时不画任何东西）。
             bool anyAlpha = false, anyColour = false;
             for (int i = 0; i + 3 < bytes; i += 4)
             {
-                if (e.Crop[i + 3] != 0) anyAlpha = true;
-                if ((e.Crop[i] | e.Crop[i + 1] | e.Crop[i + 2]) != 0) anyColour = true;
+                if (best.Crop[i + 3] != 0) anyAlpha = true;
+                if ((best.Crop[i] | best.Crop[i + 1] | best.Crop[i + 2]) != 0) anyColour = true;
                 if (anyAlpha && anyColour) break;
             }
             if (!anyAlpha && anyColour)
             {
-                for (int i = 3; i < bytes; i += 4) e.Crop[i] = 255;
-                e.CropHasAlpha = false;
+                for (int i = 3; i < bytes; i += 4) best.Crop[i] = 255;
+                best.CropHasAlpha = false;
             }
-            else e.CropHasAlpha = anyAlpha;
+            else best.CropHasAlpha = anyAlpha;
 
-            e.CropValid = true;
-            e.CropRect = actual;
-            e.CropBox = box;
-            e.CropTexW = e.TexW;
-            e.CropTexH = e.TexH;
-            e.Fresh = false;
+            best.CropValid = true;
+            best.CropRect = actual;
+            best.CropBox = box;
+            best.CropTexX = best.TexX;
+            best.CropTexY = best.TexY;
+            best.CropTexW = best.TexW;
+            best.CropTexH = best.TexH;
+            best.Fresh = false;
 
             cropRect = actual;
-            pixels = e.Crop;
-            hasAlpha = e.CropHasAlpha;
+            pixels = best.Crop;
+            hasAlpha = best.CropHasAlpha;
             return true;
         }
     }
@@ -641,8 +775,8 @@ internal sealed class WindowCapturePool
             try { pool?.Dispose(); } catch (Exception) { }
             lock (_d3dLock)
             {
-                if (e.Tex != IntPtr.Zero) { Marshal.Release(e.Tex); e.Tex = IntPtr.Zero; }
-                if (e.Staging != IntPtr.Zero) { Marshal.Release(e.Staging); e.Staging = IntPtr.Zero; }
+                foreach (var s in e.Slots) ReleaseSlot(s);
+                e.Slots.Clear();
             }
             Log.Info($"WindowCapture: stopped WGC 0x{hwnd:X}");
         });

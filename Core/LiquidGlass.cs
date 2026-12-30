@@ -255,6 +255,97 @@ internal static class LiquidGlass
     public static double ChangeScore(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int w, int h, RECT plate, ReadOnlySpan<RECT> masked) =>
         BlockMax(a, b, w, h, plate, masked, null);
 
+    /// <summary>2×2 降采样尺寸：每 2×2 格取左上角一个像素，占原图 1/4 大小，供静/动态对比基线瘦身使用。</summary>
+    public static int ThumbWidth(int w) => (w + 1) / 2;
+    public static int ThumbHeight(int h) => (h + 1) / 2;
+    public static int ThumbBytes(int w, int h) => ThumbWidth(w) * ThumbHeight(h) * 4;
+
+    /// <summary>把 w×h 的 BGRA 图按隔行隔列（2×2 步长）写成 1/4 大小的缩略图。</summary>
+    public static void Downsample2x(ReadOnlySpan<byte> src, int w, int h, Span<byte> dst)
+    {
+        int tw = ThumbWidth(w), th = ThumbHeight(h);
+        for (int ty = 0; ty < th; ty++)
+        {
+            int sy = ty * 2;
+            int sRow = sy * w * 4;
+            int dRow = ty * tw * 4;
+            for (int tx = 0; tx < tw; tx++)
+            {
+                int si = sRow + tx * 8;
+                int di = dRow + tx * 4;
+                dst[di] = src[si];
+                dst[di + 1] = src[si + 1];
+                dst[di + 2] = src[si + 2];
+                dst[di + 3] = src[si + 3];
+            }
+        }
+    }
+
+    /// <summary>
+    /// 在 1/4 缩略图上计算 <see cref="ChangeScore"/>：每个像素对应原图 2×2，块边长减半（<c>BlockPx / 2</c>），
+    /// 统计口径与原图隔行隔列采样基本一致，但基线内存减少 75%。
+    /// </summary>
+    public static double ChangeScoreHalf(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int w, int h, RECT plate, ReadOnlySpan<RECT> masked)
+    {
+        int tw = ThumbWidth(w), th = ThumbHeight(h);
+        int blockHalf = Math.Max(2, BlockPx / 2);
+        int columns = (tw + blockHalf - 1) / blockHalf;
+        int blocks = columns * ((th + blockHalf - 1) / blockHalf);
+        var sums = ArrayPool<long>.Shared.Rent(blocks);
+        var counts = ArrayPool<int>.Shared.Rent(blocks);
+        try
+        {
+            Array.Clear(sums, 0, blocks);
+            Array.Clear(counts, 0, blocks);
+            int allowance = OutlineAllowancePx;
+            bool hasPlate = plate.Width > 0 && plate.Height > 0;
+            int pLeft = (plate.Left - allowance) / 2;
+            int pRight = (plate.Right + allowance + 1) / 2;
+            int pTop = (plate.Top - allowance) / 2;
+            int pBottom = (plate.Bottom + allowance + 1) / 2;
+            for (int ty = 0; ty < th; ty++)
+            {
+                bool inRows = hasPlate && ty >= pTop && ty < pBottom;
+                bool maskedRow = false;
+                foreach (var m in masked)
+                {
+                    if (ty * 2 >= m.Top && ty * 2 < m.Bottom) { maskedRow = true; break; }
+                }
+                int row = ty * tw * 4;
+                int bRow = ty / blockHalf * columns;
+                for (int tx = 0; tx < tw; tx++)
+                {
+                    if (inRows && tx >= pLeft && tx < pRight) continue;
+                    if (maskedRow)
+                    {
+                        bool skip = false;
+                        int ox = tx * 2;
+                        foreach (var m in masked)
+                        {
+                            if (ox >= m.Left && ox < m.Right) { skip = true; break; }
+                        }
+                        if (skip) continue;
+                    }
+                    int i = row + tx * 4;
+                    int block = bRow + tx / blockHalf;
+                    sums[block] += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+                    counts[block]++;
+                }
+            }
+            double best = 0;
+            for (int k = 0; k < blocks; k++)
+            {
+                if (counts[k] >= 8) best = Math.Max(best, (double)sums[k] / (counts[k] * 3));
+            }
+            return best;
+        }
+        finally
+        {
+            ArrayPool<long>.Shared.Return(sums);
+            ArrayPool<int>.Shared.Return(counts);
+        }
+    }
+
     /// <summary>一块区域（相对图像左上角）里变得最多的那个小块：用来判断"玻璃底下到底换没换"。</summary>
     public static double RegionScore(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int w, int h, RECT area) =>
         BlockMax(a, b, w, h, default, [], area);

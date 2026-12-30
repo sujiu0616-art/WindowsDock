@@ -74,8 +74,10 @@ internal sealed class GlassMaterial
     RECT _region;
     int _bytes;
 
-    // 当前副本：截取区域上的原始像素、轻模糊、边缘用的更清晰的一份、以及重画轮廓时的临时画布。都是 BufferCache 租的有上限缓冲。
-    byte[]? _raw, _soft, _rim, _pixels;
+    // 当前副本：轻模糊、边缘用的更清晰的一份、以及 1/4 大小缩略图基线（用于判断背后是否还在动）。
+    // 原始 raw 与渲染临时画布用完即还 BufferCache，不再常驻。
+    byte[]? _soft, _rim, _thumb;
+    int _thumbBytes;
 
     // 位图复用：板的尺寸没变就接着写同一张 WriteableBitmap（滑动/退场时板只挪位置），尺寸变了才重建。
     // 不能用 CroppedBitmap 去"裁"一张 WriteableBitmap 来省重建：派生视图会直接读它的后备缓冲，
@@ -194,42 +196,52 @@ internal sealed class GlassMaterial
         if (!ActiveRegion(out var region)) { Schedule(); return; }
         int w = region.Width, h = region.Height;
         int bytes = checked(w * h * 4);
+        int thumbBytes = LiquidGlass.ThumbBytes(w, h);
         _busy = true;
         int gen = _generation;
         Task.Run(() =>
         {
-            byte[]? raw = null, soft = null, rim = null, scratch = null;
+            byte[]? raw = null, soft = null, rim = null, scratch = null, thumb = null;
             bool ok = false;
+            (double R, double G, double B) mean = default;
+            RECT plateSnapshot = _plate;
             try
             {
                 raw = BufferCache.Rent(bytes);
                 soft = BufferCache.Rent(bytes);
                 rim = BufferCache.Rent(bytes);
                 scratch = BufferCache.Rent(bytes);
+                thumb = BufferCache.Rent(thumbBytes);
                 if (BackdropSample.CapturePixels(region, true, raw))
                 {
                     var source = raw.AsSpan(0, bytes);
                     LiquidGlass.Blur(source, soft.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.BlurRadiusPx);
                     LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
+                    LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
+                    var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
+                        plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);
+                    mean = LiquidGlass.PlateMean(source, w, h, localPlate);
                     ok = true;
                 }
             }
             catch (Exception ex) { Log.Error(ex, $"{_name}: capturing the backdrop"); }
             finally
             {
-                if (!ok) { Return(raw); Return(soft); Return(rim); raw = soft = rim = null; }
+                // raw 与 scratch 用完即还，不再常驻
+                Return(raw);
                 if (scratch is not null) BufferCache.Return(scratch);
-                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, raw, soft, rim));
+                if (!ok) { Return(soft); Return(rim); Return(thumb); soft = rim = thumb = null; }
+                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, soft, rim, thumb, thumbBytes, mean));
             }
         });
     }
 
-    void Captured(int gen, bool ok, RECT region, int w, int h, byte[]? raw, byte[]? soft, byte[]? rim)
+    void Captured(int gen, bool ok, RECT region, int w, int h, byte[]? soft, byte[]? rim, byte[]? thumb, int thumbBytes, (double R, double G, double B) mean)
     {
         _busy = false;
         if (gen != _generation || !_active)
         {
-            Return(raw); Return(soft); Return(rim);
+            Return(soft); Return(rim); Return(thumb);
             Schedule();
             return;
         }
@@ -243,16 +255,11 @@ internal sealed class GlassMaterial
         _failures = 0;
         int bytes = w * h * 4;
         double score = double.NaN;
-        if (_raw is not null && _bytes == bytes && _region.Equals(region))
-            score = LiquidGlass.ChangeScore(_raw, raw, w, h, default, ReadOnlySpan<RECT>.Empty);
-        // 背后亮度直接量这次抓到的 raw（WGC/缓存桌面合成后的真实背后内容，已不含自家玻璃）：
-        // 窗口一动就能跟着换极性，不用等静止回到探测才更新（旧 RingMean 还会被自家阴影压暗）。
-        var localPlate = new RECT(_plate.Left - region.Left, _plate.Top - region.Top,
-            _plate.Right - region.Left, _plate.Bottom - region.Top);
-        var mean = LiquidGlass.PlateMean(raw, w, h, localPlate);
+        if (_thumb is not null && thumb is not null && _bytes == bytes && _thumbBytes == thumbBytes && _region.Equals(region))
+            score = LiquidGlass.ChangeScoreHalf(_thumb.AsSpan(0, thumbBytes), thumb.AsSpan(0, thumbBytes), w, h, default, ReadOnlySpan<RECT>.Empty);
         if (mean.R + mean.G + mean.B > 0) _onMean(mean.R, mean.G, mean.B);
-        Return(_raw); Return(_soft); Return(_rim);
-        _raw = raw; _soft = soft; _rim = rim;
+        Return(_soft); Return(_rim); Return(_thumb);
+        _soft = soft; _rim = rim; _thumb = thumb; _thumbBytes = thumbBytes;
         _region = region; _bytes = bytes;
         if (_firstCopy)
         {
@@ -315,7 +322,7 @@ internal sealed class GlassMaterial
         var monitor = MonitorOf(_plate);
         var vis = Intersect(_plate, monitor);
         if (vis.Width <= 0 || vis.Height <= 0) { region = default; return false; }
-        if (_raw is not null && _region.Width > 0 && Covered(_plate, _region, monitor)) { region = _region; return true; }
+        if (_soft is not null && _region.Width > 0 && Covered(_plate, _region, monitor)) { region = _region; return true; }
         region = Intersect(new RECT(vis.Left - _margin, vis.Top - _margin, vis.Right + _margin, vis.Bottom + _margin), monitor);
         return region.Width > 0 && region.Height > 0;
     }
@@ -323,30 +330,37 @@ internal sealed class GlassMaterial
     /// <summary>用现有原始像素按板此刻的矩形重画。没有副本、或板露出的部分盖不住时返回 false。</summary>
     bool Render()
     {
-        if (_raw is null || _soft is null || _rim is null || _plate.Width <= 0 || _plate.Height <= 0) return false;
+        if (_soft is null || _rim is null || _plate.Width <= 0 || _plate.Height <= 0) return false;
         var monitor = MonitorOf(_plate);
         var vis = Intersect(_plate, monitor);
         if (vis.Width <= 0 || vis.Height <= 0) return true;   // 整块在屏幕外：没有要画的东西
         if (_region.Width <= 0 || !Covered(_plate, _region, monitor)) return false;
         int pw = _plate.Width, ph = _plate.Height;
         int bytes = checked(pw * ph * 4);
-        if (_pixels is null || _pixels.Length < bytes) { Return(_pixels); _pixels = BufferCache.Rent(bytes); }
-        LiquidGlass.Render(_soft.AsSpan(0, _bytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
-            _plate.Left - _region.Left, _plate.Top - _region.Top, pw, ph, _radius, _pixels.AsSpan(0, bytes));
-        if (_bitmap is null || _bitmap.PixelWidth != pw || _bitmap.PixelHeight != ph)
-            _bitmap = new WriteableBitmap(pw, ph, 96, 96, PixelFormats.Bgra32, null);
-        // 渲染线程还在读上一帧时写入会被拒：等 1ms 再试几次，别让异常把调用方的整个渲染帧打断。
-        for (int attempt = 0; ; attempt++)
+        byte[]? pixels = BufferCache.Rent(bytes);
+        try
         {
-            try
+            LiquidGlass.Render(_soft.AsSpan(0, _bytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
+                _plate.Left - _region.Left, _plate.Top - _region.Top, pw, ph, _radius, pixels.AsSpan(0, bytes));
+            if (_bitmap is null || _bitmap.PixelWidth != pw || _bitmap.PixelHeight != ph)
+                _bitmap = new WriteableBitmap(pw, ph, 96, 96, PixelFormats.Bgra32, null);
+            // 渲染线程还在读上一帧时写入会被拒：等 1ms 再试几次，别让异常把调用方的整个渲染帧打断。
+            for (int attempt = 0; ; attempt++)
             {
-                _bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), _pixels, pw * 4, 0);
-                break;
+                try
+                {
+                    _bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), pixels, pw * 4, 0);
+                    break;
+                }
+                catch (COMException ex) when (unchecked((uint)ex.HResult) == WicBitmapLocked && attempt < 4)
+                {
+                    Thread.Sleep(1);
+                }
             }
-            catch (COMException ex) when (unchecked((uint)ex.HResult) == WicBitmapLocked && attempt < 4)
-            {
-                Thread.Sleep(1);
-            }
+        }
+        finally
+        {
+            BufferCache.Return(pixels);
         }
         Bitmap = _bitmap;
         BitmapRect = _plate;
@@ -367,10 +381,10 @@ internal sealed class GlassMaterial
 
     void DropCopy()
     {
-        Return(_raw); Return(_soft); Return(_rim); Return(_pixels);
-        _raw = _soft = _rim = _pixels = null;
+        Return(_soft); Return(_rim); Return(_thumb);
+        _soft = _rim = _thumb = null;
         _region = default;
-        _bytes = 0;
+        _bytes = _thumbBytes = 0;
         Bitmap = null;
         _bitmap = null;
         BitmapRect = default;
@@ -411,43 +425,49 @@ internal sealed class GlassMaterial
         return masks is null ? [] : [.. masks];
     }
 
-    /// <summary>两张探测截屏轮流当基线；只在后台线程上用（同一时刻只有一枪）。
-    /// 稳态复用这两张数 MB 的 LOH 缓冲，停用后由 <see cref="Dispose"/> 立刻放掉，不等 GC。</summary>
+    /// <summary>1/4 大小缩略图当探测基线，抓屏用的全尺寸缓冲只借一瞬间即归还 BufferCache；停用后由 <see cref="Dispose"/> 立刻放掉。</summary>
     sealed class ProbeState
     {
-        byte[]? _last, _now;
+        byte[]? _lastThumb;
         RECT _region;
 
-        public void Reset() { BufferCache.Return(_last); BufferCache.Return(_now); _last = _now = null; _region = default; }
+        public void Reset() { BufferCache.Return(_lastThumb); _lastThumb = null; _region = default; }
         public void Dispose() => Reset();
 
         /// <summary>截一张和上一张比，返回（变化量, 是否截成功, 板外一圈平均色）；<paramref name="resync"/> 为 true（或区域换了）只记基线、返回 0。</summary>
         public (double Score, bool Ok, (double R, double G, double B) Ring) Compare(RECT region, RECT plate, RECT[] masks, bool resync)
         {
-            int bytes = region.Width * region.Height * 4;
-            if (bytes <= 0) { Reset(); return (0, false, default); }
-            bool fresh = resync || _last is null || !_region.Equals(region) || _last.Length < bytes;
+            int w = region.Width, h = region.Height;
+            int bytes = w * h * 4;
+            int thumbBytes = LiquidGlass.ThumbBytes(w, h);
+            if (bytes <= 0 || thumbBytes <= 0) { Reset(); return (0, false, default); }
+            bool fresh = resync || _lastThumb is null || !_region.Equals(region) || _lastThumb.Length < thumbBytes;
             _region = region;
-            if (_now is null || _now.Length < bytes)
+            if (_lastThumb is null || _lastThumb.Length < thumbBytes)
             {
-                BufferCache.Return(_now);
-                _now = BufferCache.Rent(bytes);
+                BufferCache.Return(_lastThumb);
+                _lastThumb = BufferCache.Rent(thumbBytes);
                 fresh = true;
             }
-            if (_last is null || _last.Length < bytes)
+            byte[]? now = BufferCache.Rent(bytes);
+            byte[]? nowThumb = BufferCache.Rent(thumbBytes);
+            try
             {
-                BufferCache.Return(_last);
-                _last = BufferCache.Rent(bytes);
-                fresh = true;
+                if (!BackdropSample.CapturePixels(region, false, now)) return (0, false, default);
+                var local = new RECT(plate.Left - region.Left, plate.Top - region.Top, plate.Right - region.Left, plate.Bottom - region.Top);
+                var ring = LiquidGlass.RingMean(now, w, h, local);
+                LiquidGlass.Downsample2x(now.AsSpan(0, bytes), w, h, nowThumb.AsSpan(0, thumbBytes));
+                double score = 0;
+                if (!fresh)
+                    score = LiquidGlass.ChangeScoreHalf(_lastThumb.AsSpan(0, thumbBytes), nowThumb.AsSpan(0, thumbBytes), w, h, local, masks);
+                (_lastThumb, nowThumb) = (nowThumb, _lastThumb);
+                return (score, true, ring);
             }
-            if (!BackdropSample.CapturePixels(region, false, _now)) return (0, false, default);
-            var local = new RECT(plate.Left - region.Left, plate.Top - region.Top, plate.Right - region.Left, plate.Bottom - region.Top);
-            var ring = LiquidGlass.RingMean(_now, region.Width, region.Height, local);
-            double score = 0;
-            if (!fresh)
-                score = LiquidGlass.ChangeScore(_last!, _now, region.Width, region.Height, local, masks);
-            (_last, _now) = (_now, _last);
-            return (score, true, ring);
+            finally
+            {
+                BufferCache.Return(now);
+                BufferCache.Return(nowThumb);
+            }
         }
     }
 }

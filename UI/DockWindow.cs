@@ -689,8 +689,9 @@ internal sealed class DockWindow : Window
             if (_animating || _menuOpen || _launchpadOpen || _dragging) return;
             int released = LaunchpadModel.ReleaseWarmIcons();
             int kept = Icons.TrimMemory(48);
+            int libKept = IconLibrary.Trim(Theme.IsDark);
             BufferCache.Trim();
-            Log.Info($"Memory: idle cleanup released {released} warm icons, icon cache kept {kept}; before: {Diagnostics.Resources()}");
+            Log.Info($"Memory: idle cleanup released {released} warm icons, icon cache kept {kept}, library kept {libKept}; before: {Diagnostics.Resources()}");
             CompactInBackground();
         };
         _settleTimer.Tick += (_, _) =>
@@ -4756,6 +4757,12 @@ internal sealed class DockWindow : Window
         // 可见性只有一个决定点（ShouldShowDock）：退出全屏时若原生任务栏正露着，
         // 就继续保持让位，而不是无条件把 Dock 放出来 —— 那是"Dock 和任务栏同时显示"的来源。
         ApplyVisibility("Fullscreen");
+        if (fullscreen)
+        {
+            Icons.TrimMemory(48);
+            IconLibrary.Trim(Theme.IsDark);
+            BufferCache.Trim();
+        }
     }
 
     /// <summary>前台窗口是否盖住了整块屏（含我们 app bar 那条）= 无边框全屏 / 全屏游戏。</summary>
@@ -4994,6 +5001,7 @@ internal sealed class DockWindow : Window
         if (dark != _iconsDark)
         {
             _iconsDark = dark;
+            IconLibrary.Trim(dark);
             ReloadIconsForTheme();
         }
         // 描边与阴影随 BackdropWindow 一起换色：它们在同一个窗口里，颜色也只在那里定义一次。

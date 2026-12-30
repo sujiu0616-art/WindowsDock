@@ -56,17 +56,31 @@ internal static class IconLibrary
         new("solitaire", "Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe!App", "white"),
     ];
 
+    const int MaxCacheEntries = 64;
     static readonly ConcurrentDictionary<string, BitmapSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// 默认外观（没有显式 IconStyle / auto）用图标库里预渲染的那张；显式样式与库里烘焙的样式一致时
     /// 也复用；用户改成别的样式（深色/吸色/保持原样/自定义留白）就返回 null，交给 IconArt 现算。
     /// </summary>
-    public static ImageSource? For(string? target, string? hint, string? style, bool dark)
+    public static ImageSource? For(string? target, string? hint, string? style, bool dark, int size = 0)
     {
         var entry = Find(target, hint);
         if (entry is null || !StyleAllows(entry, style)) return null;
-        return Load(entry.Key, dark);
+        return Load(entry.Key, dark, size);
+    }
+
+    /// <summary>清理内置图标缓存：先移除非当前主题的条目，仍超上限则清空（屏幕上的图标由视图自己持有引用，不会闪烁）。</summary>
+    public static int Trim(bool keepDark)
+    {
+        string dropTag = keepDark ? ".light." : ".dark.";
+        foreach (var key in Cache.Keys)
+        {
+            if (key.Contains(dropTag, StringComparison.OrdinalIgnoreCase))
+                Cache.TryRemove(key, out _);
+        }
+        if (Cache.Count > MaxCacheEntries) Cache.Clear();
+        return Cache.Count;
     }
 
     public static IconLibraryEntry? Find(string? target, string? hint) =>
@@ -105,9 +119,12 @@ internal static class IconLibrary
         return string.Equals(s, entry.Style, StringComparison.OrdinalIgnoreCase);
     }
 
-    static BitmapSource? Load(string key, bool dark)
+    static BitmapSource? Load(string key, bool dark, int size)
     {
-        string id = key + (dark ? ".dark" : ".light");
+        int decodePx = size > 0 && size < Pixels ? Math.Clamp(size, 32, Pixels) : Pixels;
+        string id = $"{key}.{(dark ? "dark" : "light")}.{decodePx}";
+        if (Cache.TryGetValue(id, out var existing)) return existing;
+        if (Cache.Count >= MaxCacheEntries) Trim(dark);
         return Cache.GetOrAdd(id, _ =>
         {
             try
@@ -119,10 +136,14 @@ internal static class IconLibrary
                     Log.Info($"IconLibrary: missing resource {resource}");
                     return null;
                 }
-                var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                var frame = decoder.Frames[0];
-                frame.Freeze();
-                return frame;
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.StreamSource = stream;
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                if (decodePx < Pixels) bmp.DecodePixelWidth = decodePx;
+                bmp.EndInit();
+                bmp.Freeze();
+                return bmp;
             }
             catch (Exception ex)
             {

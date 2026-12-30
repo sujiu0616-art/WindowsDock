@@ -49,7 +49,7 @@ internal static class Icons
 
         // 内置默认图标库优先：这 25 个 Windows/Microsoft 系统应用用随程序分发的预渲染图标，
         // 不依赖本机 shell 取图，默认外观固定。显式改成别的样式时 IconLibrary.For 返回 null，照旧现算。
-        if (IconLibrary.For(target, hint, style, dark) is { } builtIn)
+        if (IconLibrary.For(target, hint, style, dark, size) is { } builtIn)
         {
             Cache.Set(key, builtIn);
             return builtIn;
@@ -84,7 +84,7 @@ internal static class Icons
         bool dark = Theme.IsDark;
         string key = Key(target, style, size, dark);
         if (Cache.TryGet(key, out var cached)) return cached;
-        if (IconLibrary.For(target, hint, style, dark) is { } builtIn) return builtIn;
+        if (IconLibrary.For(target, hint, style, dark, size) is { } builtIn) return builtIn;
         return IconCache.Load(key);
     }
 
