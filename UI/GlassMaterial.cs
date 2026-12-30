@@ -66,6 +66,7 @@ internal sealed class GlassMaterial
     bool _busy, _moving, _needCapture, _firstCopy;
     int _calm, _ownSeen, _failures;
     long _fadeAt = -1;
+    long _captureStartedAt;
 
     /// <summary>板此刻在屏幕上的矩形（物理像素；收起时可能是负坐标，不裁 —— 位图尺寸保持不变）与圆角半径。</summary>
     RECT _plate;
@@ -199,11 +200,14 @@ internal sealed class GlassMaterial
         int thumbBytes = LiquidGlass.ThumbBytes(w, h);
         _busy = true;
         int gen = _generation;
+        _captureStartedAt = Environment.TickCount64;
+        if (GlassMonitor.Enabled)
+            GlassMonitor.Note($"{_name} capture-start region={region.Left},{region.Top},{w}x{h} plate={_plate.Left},{_plate.Top},{_plate.Width}x{_plate.Height} radius={_radius} gen={gen}");
         Task.Run(() =>
         {
             byte[]? raw = null, soft = null, rim = null, scratch = null, thumb = null;
             bool ok = false;
-            (double R, double G, double B) mean = default;
+            (double R, double G, double B) mean = default, topMean = default;
             RECT plateSnapshot = _plate;
             try
             {
@@ -223,6 +227,11 @@ internal sealed class GlassMaterial
                     var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
                         plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);
                     mean = LiquidGlass.PlateMean(source, w, h, localPlate);
+                    int band = Math.Min(15, Math.Max(1, localPlate.Height / 4));
+                    var topRect = new RECT(localPlate.Left, localPlate.Top, localPlate.Right, localPlate.Top + band);
+                    topMean = LiquidGlass.Mean(source, w, h, topRect);
+                    if (GlassMonitor.Enabled)
+                        GlassMonitor.Dump(_name == "Dock glass" ? "dock-raw" : "island-raw", raw, w, h);
                     ok = true;
                 }
             }
@@ -233,12 +242,12 @@ internal sealed class GlassMaterial
                 Return(raw);
                 if (scratch is not null) BufferCache.Return(scratch);
                 if (!ok) { Return(soft); Return(rim); Return(thumb); soft = rim = thumb = null; }
-                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, soft, rim, thumb, thumbBytes, mean));
+                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, soft, rim, thumb, thumbBytes, mean, topMean));
             }
         });
     }
 
-    void Captured(int gen, bool ok, RECT region, int w, int h, byte[]? soft, byte[]? rim, byte[]? thumb, int thumbBytes, (double R, double G, double B) mean)
+    void Captured(int gen, bool ok, RECT region, int w, int h, byte[]? soft, byte[]? rim, byte[]? thumb, int thumbBytes, (double R, double G, double B) mean, (double R, double G, double B) topMean)
     {
         _busy = false;
         if (gen != _generation || !_active)
@@ -250,6 +259,7 @@ internal sealed class GlassMaterial
         if (!ok)
         {
             _failures++;
+            if (GlassMonitor.Enabled) GlassMonitor.Note($"{_name} captured FAILED region={region.Left},{region.Top},{w}x{h} failures={_failures}");
             _needCapture = true;
             Schedule();
             return;
@@ -259,6 +269,8 @@ internal sealed class GlassMaterial
         double score = double.NaN;
         if (_thumb is not null && thumb is not null && _bytes == bytes && _thumbBytes == thumbBytes && _region.Equals(region))
             score = LiquidGlass.ChangeScoreHalf(_thumb.AsSpan(0, thumbBytes), thumb.AsSpan(0, thumbBytes), w, h, default, ReadOnlySpan<RECT>.Empty);
+        if (GlassMonitor.Enabled)
+            GlassMonitor.Note($"{_name} captured ok={ok} region={region.Left},{region.Top},{w}x{h} mean=({mean.R:F1},{mean.G:F1},{mean.B:F1}) topMean=({topMean.R:F1},{topMean.G:F1},{topMean.B:F1}) score={score:F2} moving={_moving} calm={_calm} opacity={Opacity:F2} elapsed={Environment.TickCount64 - _captureStartedAt}ms");
         if (mean.R + mean.G + mean.B > 0) _onMean(mean.R, mean.G, mean.B);
         Return(_soft); Return(_rim); Return(_thumb);
         _soft = soft; _rim = rim; _thumb = thumb; _thumbBytes = thumbBytes;
@@ -307,6 +319,7 @@ internal sealed class GlassMaterial
         _busy = false;
         if (gen != _generation || !_active) { Schedule(); return; }
         // 亮度读数已改从 Captured 的 raw 直接取（见上），探测只负责判断背后动没动。
+        if (GlassMonitor.Enabled) GlassMonitor.Note($"{_name} probe ok={ok} score={score:F2} moving={LiquidGlass.IsMoving(score)}");
         if (ok && LiquidGlass.IsMoving(score))
         {
             _moving = true;
@@ -363,6 +376,11 @@ internal sealed class GlassMaterial
         finally
         {
             BufferCache.Return(pixels);
+        }
+        if (GlassMonitor.Enabled)
+        {
+            GlassMonitor.Note($"{_name} render plate={_plate.Left},{_plate.Top},{pw}x{ph} radius={_radius} region={_region.Left},{_region.Top},{_region.Width}x{_region.Height}");
+            GlassMonitor.Dump(_name == "Dock glass" ? "dock-material" : "island-material", pixels, pw, ph);
         }
         Bitmap = _bitmap;
         BitmapRect = _plate;

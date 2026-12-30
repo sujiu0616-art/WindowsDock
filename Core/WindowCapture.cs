@@ -154,7 +154,9 @@ internal sealed class WindowCapturePool
     const int D3D11_CPU_ACCESS_READ = 0x20000;
     const int D3D11_MAP_READ = 1;
     const long StaleMs = 1200;   // Dock 玻璃与灵动岛玻璃先后调用，窗口短暂没被某一方需要不能马上停掉
-    const int CropPad = 32;      // 裁剪区外扩余量，避免动画/微调时频繁重建纹理
+    // 裁剪区外扩余量：Dock 从隐藏滑入时会先只露出底边（窗口初始截取区很矮），随后整块板向上滑 60–80px；
+    // 裁剪区要多覆盖这段位移和放大/悬停的横向变化，否则滑入后上半截没有 WGC 数据，会露出桌面壁纸（2026-12-30 实测）。
+    const int CropPad = 128;
     const int MaxSlotsPerWindow = 2; // 最多同时服务 Dock 与灵动岛两个独立条带
 
     static readonly Guid IidSession3 = new("F2CDD966-22AE-5EA1-9596-3A289344C3BE");

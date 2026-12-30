@@ -191,6 +191,7 @@ internal sealed class LaunchpadWindow : Window
         _display = GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
         _layout = AppsPanelLayout.ForWorkArea(_display.Work.Width / _display.Scale, _display.Work.Height / _display.Scale,
             _display.Bounds.Width / _display.Scale);
+        LaunchpadModel.SetTargetDisplay(_display);
         _shadow = new ShadowWindow(_layout, dark ? 0.34 : 0.17);
 
         Typo.Crisp(this);
@@ -676,7 +677,10 @@ internal sealed class LaunchpadWindow : Window
         {
             _reuse = null;
             bool dark = Theme.IsDark && !Environment.GetCommandLineArgs().Contains("--light");
-            bool sameDisplay = GetCursorPos(out var cursor) && Displays.FromPoint(cursor).Bounds.Equals(cached._display.Bounds);
+            bool sameDisplay = GetCursorPos(out var cursor)
+                && Displays.FromPoint(cursor) is var nowDisplay
+                && nowDisplay.Bounds.Equals(cached._display.Bounds)
+                && Math.Abs(nowDisplay.Scale - cached._display.Scale) < 1e-6;
             if (!Standalone && dark == cached._dark && sameDisplay)
             {
                 _open = cached;
@@ -899,6 +903,7 @@ internal sealed class LaunchpadWindow : Window
         _closing = false;
         _cancel = new CancellationTokenSource();
         _openStartTick = Environment.TickCount64;
+        LaunchpadModel.SetTargetDisplay(_display);
         _expandedCategories.Clear();
         _selected = -1;
         _hovered = -1;

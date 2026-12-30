@@ -147,14 +147,23 @@ internal static class BackdropSample
         for (int i = 0; i < spots.Count; i++)
         {
             var s = spots[i];
-            if (LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out var cropRect, out var crop, out bool hasAlpha))
+            var need = new RECT(Math.Max(s.Rect.Left, r.Left), Math.Max(s.Rect.Top, r.Top),
+                Math.Min(s.Rect.Right, r.Right), Math.Min(s.Rect.Bottom, r.Bottom));
+            // 只信任完整覆盖「窗口 ∩ 截取区」的裁片：WGC 会话的裁剪区在玻璃滑动/换区域后可能还没收到新帧，
+            // 旧裁片只盖住一部分，剩下的会保留 FillDesktop 的桌面壁纸（2026-12-30 顶部透出黑壁纸就是它）。
+            if (LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out var cropRect, out var crop, out bool hasAlpha)
+                && cropRect.Left <= need.Left && cropRect.Top <= need.Top
+                && cropRect.Right >= need.Right && cropRect.Bottom >= need.Bottom)
             {
                 BlitCrop(pixels, w, hgt, r, cropRect, crop, hasAlpha);
                 // WGC 已经有帧：首帧兜底留下的整窗 PrintWindow DIB 可以立刻放掉
                 if (WinSurfaces.TryGetValue(s.Hwnd, out var ws)) DisposeSurface(s.Hwnd, ws);
             }
             else
+            {
+                GlassMonitor.Note($"WGC crop incomplete 0x{s.Hwnd:X} {s.Rect.Width}x{s.Rect.Height} need={need.Left},{need.Top},{need.Width}x{need.Height}, PrintWindow fallback");
                 PrintWindowPixels(s.Hwnd, s.Rect, r, pixels);
+            }
         }
         TrimWinSurfaces();
         return true;
@@ -579,14 +588,17 @@ internal sealed class TintFader
 
     readonly Action<double> _apply;
     readonly DispatcherTimer _timer;
+    readonly string _tag;
     double _level;
     double _from;
     double _target = -1;
     long _startMs;
+    long _lastLogMs;
 
-    public TintFader(Action<double> apply)
+    public TintFader(Action<double> apply, string tag = "glass")
     {
         _apply = apply;
+        _tag = tag;
         _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(FrameMs) };
         _timer.Tick += (_, _) => Step();
     }
@@ -600,12 +612,15 @@ internal sealed class TintFader
         {
             _from = _target = _level = level;
             _apply(level);
+            if (GlassMonitor.Enabled) GlassMonitor.Note($"{_tag} fader snap level={level:F2}");
             return;
         }
         if (Math.Abs(level - _target) < 0.01) return;
+        if (GlassMonitor.Enabled) GlassMonitor.Note($"{_tag} fader move from={_level:F2} -> target={level:F2} period={PeriodMs:F0}ms");
         _from = _level;
         _target = level;
         _startMs = Environment.TickCount64;
+        _lastLogMs = 0;
         if (!_timer.IsEnabled) _timer.Start();
     }
 
@@ -619,6 +634,11 @@ internal sealed class TintFader
         {
             _level = next;
             _apply(next);
+        }
+        if (GlassMonitor.Enabled && (now - _lastLogMs >= 100 || t >= 1))
+        {
+            _lastLogMs = now;
+            GlassMonitor.Note($"{_tag} fader t={t:F2} e={e:F3} level={_level:F2} target={_target:F2}");
         }
         if (t >= 1) { _level = _target; _timer.Stop(); }
     }

@@ -74,6 +74,8 @@ internal sealed class App : Application
         Loc.Init(config.Settings.Language);
         UI.GlassStyle.Configure(config.Settings.DockGlassTransparency, config.Settings.DockRimStrength, config.Settings.DockRimGradient, config.Settings.DockEndThicknessFade, config.Settings.DockEndThicknessGradient);
         UI.TintFader.PeriodMs = config.Settings.GlassTransitionMs;
+        if (GlassMonitor.Enabled)
+            GlassMonitor.Note($"config theme={config.Settings.Theme} systemDark={Theme.IsDark} transparency={config.Settings.DockGlassTransparency} rim={config.Settings.DockRimStrength} rimGradient={config.Settings.DockRimGradient} thicknessFade={config.Settings.DockEndThicknessFade} thicknessGradient={config.Settings.DockEndThicknessGradient} transitionMs={config.Settings.GlassTransitionMs}");
         // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉。后台对账，不阻塞首帧窗口。
         AutoStart.ReconcileAsync(config.Settings.StartWithWindows);
 

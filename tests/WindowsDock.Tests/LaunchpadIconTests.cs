@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using WindowsDock.Core;
+using WindowsDock.Interop;
 
 namespace WindowsDock.Tests;
 
@@ -11,6 +12,19 @@ namespace WindowsDock.Tests;
 /// </summary>
 public class LaunchpadIconTests
 {
+    [Fact]
+    public void Icon_decode_matches_the_physical_pixels_of_the_current_display()
+    {
+        // 2560×1600 @150%：逻辑宽 1707 → 档位插值图标约 48.9 DIU → 物理 ceil(73.4)=74 px，不再固定按 128 px 多解。
+        var bounds = new RECT(0, 0, 2560, 1600);
+        var work = new RECT(0, 0, 2560, 1560);
+        var display = new Display(IntPtr.Zero, @"\\.\DISPLAY1", bounds, work, true, 1.5);
+        var layout = AppsPanelLayout.ForWorkArea(work.Width / 1.5, work.Height / 1.5, bounds.Width / 1.5);
+        int expected = Math.Clamp((int)Math.Ceiling(layout.Icon * 1.5), 24, 160);
+        Assert.Equal(expected, LaunchpadModel.IconPixelsFor(display));
+        Assert.InRange(expected, 60, 90);   // 明显小于旧的固定 128 px 解码
+    }
+
     static string Exe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
 
     static System.Windows.Media.Imaging.BitmapSource Load(LaunchpadEntry entry, DockItemConfig? pinned = null, AppOverride? icon = null)

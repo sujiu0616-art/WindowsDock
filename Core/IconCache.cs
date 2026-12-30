@@ -32,8 +32,8 @@ internal static class IconCache
 
     static string Folder => Path.Combine(AppPaths.Home, "icon-cache");
 
-    /// <summary>读缓存；没有或坏了返回 null。</summary>
-    public static BitmapSource? Load(string key)
+    /// <summary>读缓存；没有或坏了返回 null。<paramref name="decodePx"/> 给定则按该物理像素解码（不再整张原尺寸解进内存）。</summary>
+    public static BitmapSource? Load(string key, int decodePx = 0)
     {
         var path = PathFor(key);
         try
@@ -42,6 +42,7 @@ internal static class IconCache
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;   // 立刻读完，别留着文件句柄
+            if (decodePx > 0) image.DecodePixelWidth = decodePx;
             image.UriSource = new Uri(path, UriKind.Absolute);
             image.EndInit();
             image.Freeze();

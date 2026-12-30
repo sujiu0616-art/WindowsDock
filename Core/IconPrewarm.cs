@@ -23,18 +23,19 @@ internal static class IconPrewarm
 
     static string MarkerPath => Path.Combine(AppPaths.Home, "icon-cache", MarkerName);
 
-    /// <summary>标记是否仍对应当前缓存版本 / 主题 / 应用数量（纯函数，便于单测）。</summary>
-    internal static bool MarkerMatches(string? content, int version, bool dark, int entryCount) =>
-        string.Equals(content?.Trim(), $"v{version}|{(dark ? "d" : "l")}|{entryCount}", StringComparison.Ordinal);
+    /// <summary>标记是否仍对应当前缓存版本 / 主题 / 应用数量 / 图标解码像素尺寸（纯函数，便于单测）。</summary>
+    internal static bool MarkerMatches(string? content, int version, bool dark, int entryCount, int iconPixels) =>
+        string.Equals(content?.Trim(), $"v{version}|{(dark ? "d" : "l")}|{entryCount}|{iconPixels}", StringComparison.Ordinal);
 
     /// <summary>主进程启动后判断是否需要拉起预热子进程；失败只记日志，绝不影响 Dock。</summary>
     public static void LaunchIfNeeded()
     {
         try
         {
+            LaunchpadModel.SetTargetDisplay();
             int count = LaunchpadModel.LoadCached()?.Count ?? 0;
             string? marker = File.Exists(MarkerPath) ? File.ReadAllText(MarkerPath) : null;
-            if (MarkerMatches(marker, IconCache.Version, Theme.IsDark, count)) return;
+            if (MarkerMatches(marker, IconCache.Version, Theme.IsDark, count, LaunchpadModel.IconSize)) return;
             string? exe = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exe)) return;
             var psi = new ProcessStartInfo(exe, "--prewarm-icons")
@@ -79,6 +80,7 @@ internal static class IconPrewarm
             Theme.Refresh();
             var config = DockConfig.LoadOrCreate();
             Theme.SetMode(config.Settings.Theme);
+            LaunchpadModel.SetTargetDisplay();
 
             var entries = LaunchpadModel.Scan();
             // 分类放在子进程里算（要读 FileVersionInfo / 注册表，主进程算会拖慢首次打开）；
@@ -108,7 +110,7 @@ internal static class IconPrewarm
             });
 
             Directory.CreateDirectory(Path.GetDirectoryName(MarkerPath)!);
-            File.WriteAllText(MarkerPath, $"v{IconCache.Version}|{(Theme.IsDark ? "d" : "l")}|{entries.Count}");
+            File.WriteAllText(MarkerPath, $"v{IconCache.Version}|{(Theme.IsDark ? "d" : "l")}|{entries.Count}|{LaunchpadModel.IconSize}");
             int added = Math.Max(0, CountPngs() - cachedBefore);
             Log.Info($"IconPrewarm: {entries.Count} entries, {ready} icon(s) ready ({added} new on disk, {failed} failed) in {Environment.TickCount64 - started}ms");
             return 0;

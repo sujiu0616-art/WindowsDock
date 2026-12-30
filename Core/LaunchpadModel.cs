@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Media;
+using WindowsDock.Interop;
 
 namespace WindowsDock.Core;
 
@@ -326,6 +327,7 @@ internal static class LaunchpadModel
     {
         try
         {
+            SetTargetDisplay();
             PinyinIndex.Warmup();
             var cached = LoadCached();
             // 只给前 WarmKeepIcons 个条目预解图标（顺手填好 Target 与 warm 快照）；其余图标等真正打开时走磁盘缓存补齐，
@@ -667,8 +669,42 @@ internal static class LaunchpadModel
         }
     }
 
-    /// <summary>启动台图标的解码边长（面板图标 72 DIU，150% 缩放下 108 px，128 够用且留一档余量）。</summary>
-    public const int IconSize = 128;
+    /// <summary>
+    /// 启动台图标的解码边长（物理像素）。按当前显示器布局的实际图标物理尺寸（ceil(图标 DIU × 屏幕缩放)）动态设定，
+    /// 不额外放大解码（原来是固定 128px，150% 下实际显示只要约 74px，多解了近 3 倍像素）。
+    /// 默认 128 保持给直接调用者/测试的稳定口径，窗口与预热进程在取图前调用 <see cref="SetTargetDisplay"/> 更新。
+    /// </summary>
+    public static int IconSize { get; private set; } = 128;
+
+    /// <summary>给定显示器上启动台图标需要的物理像素边长（面板图标全尺寸；建议段更小不需要单独放大）。</summary>
+    public static int IconPixelsFor(Display display)
+    {
+        double scale = display.Scale > 0 ? display.Scale : 1;
+        var layout = AppsPanelLayout.ForWorkArea(display.Work.Width / scale, display.Work.Height / scale, display.Bounds.Width / scale);
+        return Math.Clamp((int)Math.Ceiling(layout.Icon * scale), 24, 160);
+    }
+
+    /// <summary>
+    /// 把启动台图标解码尺寸切到指定显示器（null = 指针所在显示器 / 主显示器）。
+    /// 尺寸变化时清掉 warm 快照里的旧尺寸图标引用，下一次取图按新尺寸的磁盘缓存/现解。
+    /// </summary>
+    public static void SetTargetDisplay(Display? display = null)
+    {
+        if (display is null)
+        {
+            display = NativeMethods.GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
+        }
+        int pixels = IconPixelsFor(display.Value);
+        if (pixels == IconSize) return;
+        int old = IconSize;
+        IconSize = pixels;
+        lock (_warmGate)
+        {
+            if (_warm is not null)
+                foreach (var e in _warm) e.Icon = null;
+        }
+        Log.Info($"Launchpad: icon decode {old}px -> {pixels}px (display {display.Value.Bounds.Width}x{display.Value.Bounds.Height} @{display.Value.Scale:0.##}x)");
+    }
 
     /// <summary>
     /// 解出所有图标，每解一个回调一次（界面先把名字摆上去，图标慢慢填）。

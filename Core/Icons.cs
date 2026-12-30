@@ -55,7 +55,7 @@ internal static class Icons
             return builtIn;
         }
 
-        if (IconCache.Load(key) is { } fromDisk)
+        if (IconCache.Load(key, size) is { } fromDisk)
         {
             Cache.Set(key, fromDisk);
             return fromDisk;
@@ -85,7 +85,7 @@ internal static class Icons
         string key = Key(target, style, size, dark);
         if (Cache.TryGet(key, out var cached)) return cached;
         if (IconLibrary.For(target, hint, style, dark, size) is { } builtIn) return builtIn;
-        return IconCache.Load(key);
+        return IconCache.Load(key, size);
     }
 
     /// <summary><see cref="FromFile"/> 的只查缓存版本（自定义图标 / 网页应用图标）。</summary>
@@ -98,7 +98,7 @@ internal static class Icons
         catch { return null; }
         if (!File.Exists(full)) return null;
         string key = "file:" + Key(full, style, size, Theme.IsDark);
-        return Cache.TryGet(key, out var hit) ? hit : IconCache.Load(key);
+        return Cache.TryGet(key, out var hit) ? hit : IconCache.Load(key, size);
     }
 
     /// <summary>
@@ -133,7 +133,7 @@ internal static class Icons
         bool dark = Theme.IsDark;
         string key = "file:" + Key(full, style, size, dark);
         if (Cache.TryGet(key, out var hit)) return hit;
-        if (IconCache.Load(key) is { } fromDisk)
+        if (IconCache.Load(key, size) is { } fromDisk)
         {
             Cache.Set(key, fromDisk);
             return fromDisk;

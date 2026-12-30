@@ -384,6 +384,21 @@ public class GlassStyleTests
     }
 
     [Fact]
+    public void Shadow_fills_the_dropped_plate_so_no_bright_chin_shows_under_the_bottom_edge()
+    {
+        // 2026-12-30 用户：白背景 + 深色 Dock 时板底沿外露一条白亮带（两个下圆角最明显）——只画外圈描边时
+        // 阴影整体下移 ShadowDrop 会在板底与第一圈描边之间空出一条没影子的背景。现在先铺满下沉后的影子底板，
+        // 它的 alpha 必须和第一圈描边几乎持平（连续渐隐，不能出现台阶）。
+        foreach (bool dark in new[] { true, false })
+        {
+            int fill = GlassStyle.ShadowFillAlpha(dark);
+            int first = GlassStyle.ShadowAlpha(dark, 0);
+            Assert.True(fill >= first, "影子底板不能比最内侧描边还淡，否则底沿仍会透出亮带");
+            Assert.True(fill - first <= 8, $"{dark}: 底板与第一圈描边差 {fill - first} 级，会出现一条台阶");
+        }
+    }
+
+    [Fact]
     public void Glass_faces_stack_depth_layers_in_both_themes()
     {
         foreach (bool dark in new[] { true, false })

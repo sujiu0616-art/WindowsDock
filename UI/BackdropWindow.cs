@@ -82,7 +82,7 @@ internal sealed class BackdropWindow : Window
         Width = 10;
         Height = 10;
 
-        _tint = new TintFader(level => _plate.SetTint(level));
+        _tint = new TintFader(level => _plate.SetTint(level), "dock");
         _material = new GlassMaterial("Dock glass", SetBackdrop, OnMaterialChanged);
         _plate.RenderTransform = _slide;
         _plate.SetTheme(Theme.IsDark);
@@ -115,8 +115,14 @@ internal sealed class BackdropWindow : Window
     /// <summary>
     /// 底座平均色变了（<see cref="BackdropSample"/> 读数，0–255）：经防抖器换成自适应档位，逐档淡入。
     /// </summary>
-    public void SetBackdrop(double r, double g, double b) =>
-        _tint.MoveTo(_tintGovernor.Step(GlassStyle.BackdropLuma(r, g, b), Environment.TickCount64));
+    public void SetBackdrop(double r, double g, double b)
+    {
+        double luma = GlassStyle.BackdropLuma(r, g, b);
+        int lvl = _tintGovernor.Step(luma, Environment.TickCount64);
+        if (GlassMonitor.Enabled)
+            GlassMonitor.Note($"dock backdrop mean=({r:F1},{g:F1},{b:F1}) luma={luma:F3} gov={lvl} level={_tint.Level:F2} {GlassStyle.Diagnostic(lvl)}");
+        _tint.MoveTo(lvl);
+    }
 
     /// <summary>
     /// 摆放玻璃板（物理像素），并把描边与阴影按同一条 squircle 画在它外面。
@@ -138,10 +144,13 @@ internal sealed class BackdropWindow : Window
         _slide.X = 0;
         _slide.Y = slideDown ? slideDiu : -slideDiu;
 
-        // 窗口要装下柔和阴影：四边都留出 ShadowExtent + ShadowDrop。顶部向上留的边同时让板收起时能滑出窗口，
-        // 不会被窗口上沿先截掉一截。
-        int bandPx = (int)Math.Ceiling((GlassStyle.ShadowExtent + GlassStyle.ShadowDrop) * scale);
-        int upPx = bandPx, downPx = bandPx, leftPx = bandPx, rightPx = bandPx;
+        // 窗口收紧到「玻璃板 + 柔和阴影」的最小包围盒：投影只向下偏 ShadowDrop、向外扩 ShadowExtent，
+        // 所以左右只需 ShadowExtent，上方 ShadowExtent - ShadowDrop，下方 ShadowExtent + ShadowDrop（不再四边都按最大带宽留）。
+        // SoftwareOnly 下分层窗口整块后备缓冲都要软件光栅化，少留透明边就是少填像素/少占内存。
+        int leftPx = (int)Math.Ceiling(GlassStyle.ShadowExtent * scale);
+        int rightPx = leftPx;
+        int upPx = (int)Math.Ceiling((GlassStyle.ShadowExtent - GlassStyle.ShadowDrop) * scale);
+        int downPx = (int)Math.Ceiling((GlassStyle.ShadowExtent + GlassStyle.ShadowDrop) * scale);
 
         // 窗口宽度只增不减：放大与呼吸让板一帧宽一帧窄，窗口跟着改尺寸就等于每帧重建分层表面。
         // 板在窗口里居中绘制，多出来的那圈是全透明的，看不出来。图标集合变了才由 ResetPlateWidth 收缩。

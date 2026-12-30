@@ -30,9 +30,20 @@ namespace WindowsDock.UI;
 /// </summary>
 internal sealed class MusicIslandWindow : Window
 {
-    const double StageWidth = 460, StageHeight = 250, TopMargin = 7;
     const double CompactWidth = 236, CompactHeight = 36, CompactRadius = CompactHeight / 2;
     const double ExpandedWidth = 388, ExpandedRadius = 30;
+    const double TopMargin = 7;
+    // 舞台收紧到「最大展开卡片 + 四周柔和阴影」的最小包围盒（原来是 460×250，左右各多留 26 DIU、底部多留近 90 DIU）。
+    // SoftwareOnly 下每个 AllowsTransparency 窗口整块后备缓冲都要软件光栅化/占内存，透明留白越少越省。
+    const double StageWidth = ExpandedWidth + 2 * GlassStyle.ShadowExtent;   // 388 + 20 = 408
+    const double ExpandedMaxHeight = 84 + 34 + 32;                           // UpdateTargetLayout 的最大高度：基础 84 + 进度 34 + 控制 32
+    const double StageHeight = ExpandedMaxHeight + TopMargin + GlassStyle.ShadowExtent + GlassStyle.ShadowDrop; // ≈168.4
+    const double CompactLeft = (StageWidth - CompactWidth) / 2;
+    const double ExpandedLeft = (StageWidth - ExpandedWidth) / 2;
+    const double CompactCoverLeft = CompactLeft + 7;                         // 胶囊内左边距 7
+    const double ExpandedCoverLeft = ExpandedLeft + 16;                      // 展开卡片内左边距 16
+    const double CompactBarsLeft = CompactLeft + CompactWidth - 10 - 21.6;  // 右边距 10 + 声部条宽 21.6
+    const double ExpandedBarsDelta = 64.6;
     // 封面永远按展开后最大边长 56 布局，展开/收起/小圆退场只改 ScaleTransform 与 Clip 比例，
     // 不再每帧改 Width/Height（逐帧改尺寸会让 WPF 布局取整和图片重采样把封面抖成 1px 台阶；
     // Dock 图标早就改成固定边长 + ScaleTransform 了，见 DockItemView.SetIconBase）。
@@ -184,10 +195,17 @@ internal sealed class MusicIslandWindow : Window
         SnapsToDevicePixels = true;
 
         _glass = new GlassPlateVisual { Width = StageWidth, Height = StageHeight, IsHitTestVisible = false };
-        _tint = new TintFader(level => _glass.SetTint(level));
+        _tint = new TintFader(level => _glass.SetTint(level), "island");
         var islandGovernor = new TintGovernor();
         _material = new GlassMaterial("Island glass",
-            (r, g, b) => _tint.MoveTo(islandGovernor.Step(GlassStyle.BackdropLuma(r, g, b), Environment.TickCount64)),
+            (r, g, b) =>
+            {
+                double luma = GlassStyle.BackdropLuma(r, g, b);
+                int lvl = islandGovernor.Step(luma, Environment.TickCount64);
+                if (GlassMonitor.Enabled)
+                    GlassMonitor.Note($"island backdrop mean=({r:F1},{g:F1},{b:F1}) luma={luma:F3} gov={lvl} level={_tint.Level:F2} {GlassStyle.Diagnostic(lvl)}");
+                _tint.MoveTo(lvl);
+            },
             OnMaterialChanged, GlassMarginPx);
         _hitArea = new ShapeRectangle { Fill = Frozen(Color.FromArgb(2, 0, 0, 0)) };
         _contentLayer = new Canvas { Width = StageWidth, Height = StageHeight, RenderTransform = _contentShift };
@@ -309,13 +327,13 @@ internal sealed class MusicIslandWindow : Window
         // 位置也允许亚像素：否则 1px 的布局取整会在展开时和缩放抖动叠在一起。
         _morphCoverFrame.UseLayoutRounding = false;
         _morphCoverFrame.SnapsToDevicePixels = false;
-        Canvas.SetLeft(_morphCoverFrame, 119); Canvas.SetTop(_morphCoverFrame, 12);
+        Canvas.SetLeft(_morphCoverFrame, CompactCoverLeft); Canvas.SetTop(_morphCoverFrame, 12);
         _stage.Children.Add(_morphCoverFrame);
         _morphBars = new EqualizerVisual(height: 16, barWidth: 2.4, gap: 2.0)
         {
             RenderTransformOrigin = new Point(0, 0), RenderTransform = _morphBarsScale, IsHitTestVisible = false,
         };
-        Canvas.SetLeft(_morphBars, 316.4); Canvas.SetTop(_morphBars, 17);
+        Canvas.SetLeft(_morphBars, CompactBarsLeft); Canvas.SetTop(_morphBars, 17);
         _stage.Children.Add(_morphBars);
 
         Content = _stage;
@@ -900,7 +918,7 @@ internal sealed class MusicIslandWindow : Window
         // 声浪不在内容裁剪层里：必须在胶囊开始收窄前就淡完，否则会留在缩小中的胶囊右侧（“残留”）。
         // 它也不在 ApplyMinimalFrame 的其它几何里：从展开卡片直接进入覆盖退场时，必须把它摆回
         // 紧凑胶囊的槽位并重置缩放，否则 Follow 阶段会以展开坐标/1.25 倍挂在胶囊右边。
-        Canvas.SetLeft(_morphBars, 316.4);
+        Canvas.SetLeft(_morphBars, CompactBarsLeft);
         Canvas.SetTop(_morphBars, 17);
         _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = 1;
         double barsOpacity = t < IslandMinimal.FollowSeconds
@@ -985,10 +1003,10 @@ internal sealed class MusicIslandWindow : Window
         double scale = 0.8 + 0.2 * enter;
         _expandedScale.ScaleX = _expandedScale.ScaleY = scale;
 
-        // matchedGeometryEffect equivalent: one cover 119,12,26 -> expanded 52,17,56;
-        // one equalizer 316.4,17 -> expanded 381,35 scale1.25. Yielding is purely vertical.
+        // matchedGeometryEffect equivalent: compact cover (CompactCoverLeft,12,26) -> expanded (ExpandedCoverLeft,17,56);
+        // one equalizer (CompactBarsLeft,17) -> expanded (+64.6,35) scale 1.25. Yielding is purely vertical.
         double coverSize = 26 + 30 * progress;
-        double coverLeft = 119 - 67 * progress;
+        double coverLeft = CompactCoverLeft - (CompactCoverLeft - ExpandedCoverLeft) * progress;
         double coverTop = 12 + 5 * progress + shiftY;
         if (_minimalReturning)
         {
@@ -1003,7 +1021,7 @@ internal sealed class MusicIslandWindow : Window
         _morphCoverScale.ScaleX = _morphCoverScale.ScaleY = coverSizeSafe / CoverBaseSize;
         SetCoverClipRatio(0.225 + 0.275 * minimalness);
         SetCoverScaling(!_width.IsSettled || _minimalReturning);
-        Canvas.SetLeft(_morphBars, 316.4 + 64.6 * progress);
+        Canvas.SetLeft(_morphBars, CompactBarsLeft + ExpandedBarsDelta * progress);
         Canvas.SetTop(_morphBars, 17 + 18 * progress + shiftY);
         double barsScale = 1 + 0.25 * progress;
         _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = barsScale;

@@ -37,6 +37,7 @@ internal static class GlassStyle
     public const int ShadowSteps = 16;
     const double ShadowPeakDark = 0.36, ShadowPeakLight = 0.055;
     static readonly Pen[]?[] ShadowSets = new Pen[]?[2];
+    static readonly Brush?[] ShadowFills = new Brush?[2];
 
     /// <summary>自适应档位数：0 = 背后很暗（近黑壁纸），<see cref="TintSteps"/> = 背后是纯白。</summary>
     public const int TintSteps = 12;
@@ -259,6 +260,15 @@ internal static class GlassStyle
         return DockEdgeRims[bucket] = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(1, 0)));
     }
 
+    /// <summary>诊断用：给定自适应档位，报告极性、墨色 alpha 与中段画刷系数（仅 --glass-monitor 使用）。</summary>
+    internal static string Diagnostic(double tint)
+    {
+        double polarity = DockPolarity(tint);
+        byte inkAlpha = AdaptiveDockAlpha(tint);
+        var surf = DockSurface(false, tint);
+        return $"polarity={polarity:F2} dockInkA={inkAlpha} surface=#{surf.R:X2}{surf.G:X2}{surf.B:X2}@{surf.A} midFactor={_dockMidAlphaFactor:F2}";
+    }
+
     public static Color DockRim(bool dark) => RimInk(dark, 225);
 
     public static Color IslandRim(bool dark) => RimInk(dark, 225);
@@ -334,6 +344,10 @@ internal static class GlassStyle
     {
         var pens = ShadowSet(dark);
         var c = new Rect(plate.X, plate.Y + ShadowDrop, plate.Width, plate.Height);
+        // 先铺满下沉后的影子底板：只画外圈描边时，下移 ShadowDrop 会让影子从板底边往下空出一条没影子的亮带
+        // （白背景 + 深色板时就是一条刺眼的"亮下巴"，两个下圆角处露得最多）；填实后影子从板底沿连续渐隐。
+        // 底板落在板内的部分被不透明的液态副本盖住，不会把半透明的墨水层额外压暗。
+        dc.DrawGeometry(ShadowFill(dark), null, Squircle.Create(c, radius));
         double step = ShadowExtent / ShadowSteps;
         for (int k = 0; k < ShadowSteps; k++)
         {
@@ -350,6 +364,19 @@ internal static class GlassStyle
         double t = (step + 0.5) / ShadowSteps;
         double peak = dark ? ShadowPeakDark : ShadowPeakLight;
         return (byte)Math.Round(255 * peak * (1 - t) * (1 - t));
+    }
+
+    /// <summary>影子底板的 alpha（= 峰值，略高于最内侧描边，和 <see cref="UI.SquircleShadow"/> 同一口径）。</summary>
+    internal static byte ShadowFillAlpha(bool dark) =>
+        (byte)Math.Round(255 * (dark ? ShadowPeakDark : ShadowPeakLight));
+
+    static Brush ShadowFill(bool dark)
+    {
+        int idx = dark ? 1 : 0;
+        if (ShadowFills[idx] is { } cached) return cached;
+        var brush = new SolidColorBrush(Color.FromArgb(ShadowFillAlpha(dark), 0, 0, 0));
+        brush.Freeze();
+        return ShadowFills[idx] = brush;
     }
 
     static Pen[] ShadowSet(bool dark)
