@@ -285,9 +285,9 @@ internal static class LaunchpadModel
         || System.IO.Directory.Exists(shortcut);
 
     // 上次已把 Target/Icon 解好的条目：下次打开启动台先同步复用，首帧就有图标，后台再刷新。
-    // 只预热首屏这一批图标（WarmKeepIcons）：以前启动就把全部条目图标解进内存并永久留在 _warm，
-    // 用户从不打开启动台也背着整块位图，开了再关也回收不掉。
-    const int WarmKeepIcons = 36;
+    // 预算只计算解码像素，窗口和临时缓冲仍独立清理。
+    internal const int WarmIconBudgetBytes = 16 * 1024 * 1024;
+    internal static int WarmIconCapacity(int pixels) => pixels <= 0 ? 0 : (int)(WarmIconBudgetBytes / 4L / ((long)pixels * pixels));
     static readonly object _warmGate = new();
     static List<LaunchpadEntry>? _warm;
 
@@ -304,19 +304,19 @@ internal static class LaunchpadModel
     }
 
     /// <summary>
-    /// 关闭启动台后的延迟内存清理调用：断开 warm 快照里非首屏图标的强引用（首屏留 WarmKeepIcons 张保证下次秒开有图）。
-    /// 返回释放的图标数；条目本身的名称/目标等元数据保留，下次打开仍先秒显、后台重新补图。
+    /// 延迟清理时保留预算内的图标，返回释放的图标数。条目元数据始终保留。
     /// </summary>
-    public static int ReleaseWarmIcons(int keepFirst = WarmKeepIcons)
+    public static int ReleaseWarmIcons()
     {
-        if (keepFirst < 0) keepFirst = 0;
+        int keep = WarmIconCapacity(IconSize);
         lock (_warmGate)
         {
             if (_warm is null) return 0;
             int released = 0;
-            for (int i = keepFirst; i < _warm.Count; i++)
+            for (int i = 0; i < _warm.Count; i++)
             {
                 if (_warm[i].Icon is null) continue;
+                if (keep > 0) { keep--; continue; }
                 _warm[i].Icon = null;
                 released++;
             }
@@ -332,12 +332,13 @@ internal static class LaunchpadModel
             SetTargetDisplay();
             PinyinIndex.Warmup();
             var cached = LoadCached();
-            // 只给前 WarmKeepIcons 个条目预解图标（顺手填好 Target 与 warm 快照）；其余图标等真正打开时走磁盘缓存补齐，
-            // 不在启动阶段把几百张图标位图全部压进常驻内存。
+            // 在像素预算内预解码图标，超出预算的条目打开时再加载。
             if (cached is { Count: > 0 })
             {
-                LoadIcons(cached.Take(WarmKeepIcons).ToList(), _ => { }, CancellationToken.None);
+                long started = Environment.TickCount64;
+                LoadIcons(cached.Take(WarmIconCapacity(IconSize)).ToList(), _ => { }, CancellationToken.None, updateWarm: false);
                 lock (_warmGate) _warm = cached;
+                Log.Info($"Launchpad: prewarmed {WarmIconCount}/{cached.Count} icons in {Environment.TickCount64 - started}ms (budget {WarmIconBudgetBytes} bytes)");
             }
         }
         catch (Exception ex)
@@ -793,7 +794,7 @@ internal static class LaunchpadModel
     }
 
     public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token,
-        Action? classified = null)
+        Action? classified = null, bool updateWarm = true)
     {
         ResolveTargets(entries, token);
         if (token.IsCancellationRequested) return;
@@ -836,7 +837,7 @@ internal static class LaunchpadModel
             return;
         }
         // 全部解完才替换 warm 快照（取消/半途退出不会覆盖上一次完整的带图标条目）。
-        if (!token.IsCancellationRequested)
+        if (updateWarm && !token.IsCancellationRequested)
             lock (_warmGate) _warm = entries as List<LaunchpadEntry> ?? entries.ToList();
         Log.Info($"Launchpad: icons loaded for {entries.Count} apps");
     }

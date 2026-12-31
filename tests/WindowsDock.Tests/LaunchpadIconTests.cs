@@ -12,6 +12,19 @@ namespace WindowsDock.Tests;
 /// </summary>
 public class LaunchpadIconTests
 {
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(74, 765)]
+    [InlineData(128, 256)]
+    [InlineData(160, 163)]
+    [InlineData(2048, 1)]
+    [InlineData(2049, 0)]
+    [InlineData(int.MaxValue, 0)]
+    public void Warm_icon_capacity_respects_the_pixel_budget(int pixels, int expected)
+    {
+        Assert.Equal(expected, LaunchpadModel.WarmIconCapacity(pixels));
+    }
+
     [Fact]
     public void Icon_decode_matches_the_physical_pixels_of_the_current_display()
     {
