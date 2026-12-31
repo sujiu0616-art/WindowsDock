@@ -271,6 +271,8 @@ internal sealed class DockConfig
     const int MaxCorruptBackups = 5;
 
     public int Version { get; set; } = CurrentVersion;
+    // 仅新建配置时置位；旧配置缺少字段时保持 false，升级不弹引导。
+    public bool WelcomeTourPending { get; set; }
     public DockSettings Settings { get; set; } = new();
     public List<DockItemConfig> Items { get; set; } = [];
 
@@ -322,6 +324,7 @@ internal sealed class DockConfig
     internal void CopyFrom(DockConfig other)
     {
         Version = other.Version;
+        WelcomeTourPending = other.WelcomeTourPending;
         Settings.CopyFrom(other.Settings);
         Items = new List<DockItemConfig>(other.Items);
         Folders = new List<DockItemConfig>(other.Folders);
@@ -440,12 +443,14 @@ internal sealed class DockConfig
             {
                 // 首次运行：没有原文件，直接生成默认配置并交给外层保存。
                 var fresh = CreateDefaultConfig();
+                fresh.WelcomeTourPending = true;
                 needsSave = true;
                 return fresh;
             }
             catch (DirectoryNotFoundException)
             {
                 var fresh = CreateDefaultConfig();
+                fresh.WelcomeTourPending = true;
                 needsSave = true;
                 return fresh;
             }

@@ -34,10 +34,10 @@ internal sealed class AddToLaunchpadDialog : Window
     bool _busy;
     bool _loading = true;
 
-    public AddToLaunchpadDialog()
+    public AddToLaunchpadDialog(bool startWithWeb = false)
     {
         _theme = new UiTheme(Theme.IsDark);
-        Title = "添加应用到启动台";
+        Title = Loc.T("Add app to Launchpad");
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -64,8 +64,8 @@ internal sealed class AddToLaunchpadDialog : Window
             Padding = new Thickness(3),
         };
         var tabRow = new StackPanel { Orientation = Orientation.Horizontal };
-        _localTab = TabButton("本地应用", true);
-        _webTab = TabButton("网页应用", false);
+        _localTab = TabButton(Loc.T("Local app"), true);
+        _webTab = TabButton(Loc.T("Web app"), false);
         _localTab.MouseLeftButtonUp += (_, e) => { e.Handled = true; SetMode(false); };
         _webTab.MouseLeftButtonUp += (_, e) => { e.Handled = true; SetMode(true); };
         tabRow.Children.Add(_localTab);
@@ -76,9 +76,9 @@ internal sealed class AddToLaunchpadDialog : Window
 
         // 本地应用面板
         _localPanel = new StackPanel();
-        _localPanel.Children.Add(Caption("应用文件"));
+        _localPanel.Children.Add(Caption(Loc.T("App file")));
         _localPath = Field(null);
-        var browse = SmallButton("选择文件…", accent: false);
+        var browse = SmallButton(Loc.T("Choose file…"), accent: false);
         browse.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -94,18 +94,18 @@ internal sealed class AddToLaunchpadDialog : Window
         Grid.SetColumn(browse, 1);
         pathRow.Children.Add(browse);
         _localPanel.Children.Add(pathRow);
-        _localPanel.Children.Add(Hint("支持 .exe 或 .lnk；添加后会出现在启动台，右键可「从启动台移除」。"));
+        _localPanel.Children.Add(Hint(Loc.T("Supports .exe and .lnk files. Right-click the app in Launchpad to remove it.")));
         body.Children.Add(_localPanel);
 
         // 网页应用面板
         _webPanel = new StackPanel { Visibility = Visibility.Collapsed };
-        _webPanel.Children.Add(Caption("名称"));
-        _webName = Field("例如：哔哩哔哩");
+        _webPanel.Children.Add(Caption(Loc.T("Name")));
+        _webName = Field(Loc.T("e.g. Wikipedia"));
         _webPanel.Children.Add(FieldHost(_webName, new Thickness(10, 0, 10, 0)));
-        _webPanel.Children.Add(Caption("网址", top: 12));
+        _webPanel.Children.Add(Caption(Loc.T("URL"), top: 12));
         _webUrl = Field("https://");
         _webPanel.Children.Add(FieldHost(_webUrl, new Thickness(10, 0, 10, 0)));
-        _webPanel.Children.Add(Hint("首次添加会联网获取一次网站图标并缓存到本地；点击时用 Chrome/Edge 以独立应用窗口打开（没有时用默认浏览器）。"));
+        _webPanel.Children.Add(Hint(Loc.T("The site icon is downloaded and cached. Web apps open in a Chrome or Edge app window when available, or in the default browser.")));
         body.Children.Add(_webPanel);
 
         // 同时加入顶部 Dock（默认不勾选，由用户自己决定）
@@ -117,7 +117,7 @@ internal sealed class AddToLaunchpadDialog : Window
         var dockText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var dockTitle = new TextBlock
         {
-            Text = "同时添加到拓展坞",
+            Text = Loc.T("Also add to Dock"),
             FontFamily = _font,
             FontSize = 12.5,
             Foreground = _theme.Text,
@@ -125,7 +125,7 @@ internal sealed class AddToLaunchpadDialog : Window
         Typo.Crisp(dockTitle);
         var dockHint = new TextBlock
         {
-            Text = "勾选后应用也会固定到顶部 Dock",
+            Text = Loc.T("Pin this app to the Dock too"),
             FontFamily = _font,
             FontSize = 11.5,
             Foreground = _theme.Muted,
@@ -162,10 +162,10 @@ internal sealed class AddToLaunchpadDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 6, 0, 0),
         };
-        _cancelButton = SmallButton("取消", accent: false);
+        _cancelButton = SmallButton(Loc.T("Cancel"), accent: false);
         _cancelButton.Margin = new Thickness(0, 0, 8, 0);
         _cancelButton.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_busy) Close(); };
-        _addButton = SmallButton("添加", accent: true);
+        _addButton = SmallButton(Loc.T("Add"), accent: true);
         _addLabel = (TextBlock)_addButton.Child!;
         _addButton.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_busy) _ = SubmitAsync(); };
         actions.Children.Add(_cancelButton);
@@ -209,9 +209,10 @@ internal sealed class AddToLaunchpadDialog : Window
         Loaded += (_, _) =>
         {
             _loading = false;
-            _localPath.Focus();
+            if (startWithWeb) _webName.Focus();
+            else _localPath.Focus();
         };
-        SetMode(false);
+        SetMode(startWithWeb);
     }
 
     UIElement TitleBar()
@@ -222,7 +223,7 @@ internal sealed class AddToLaunchpadDialog : Window
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var title = new TextBlock
         {
-            Text = "添加应用到启动台",
+            Text = Loc.T("Add app to Launchpad"),
             FontFamily = _font,
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
@@ -420,8 +421,8 @@ internal sealed class AddToLaunchpadDialog : Window
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择应用",
-            Filter = "应用或快捷方式|*.exe;*.lnk|所有文件|*.*",
+            Title = Loc.T("Select app"),
+            Filter = Loc.T("Applications or shortcuts") + "|*.exe;*.lnk|" + Loc.T("All files") + "|*.*",
             CheckFileExists = true,
             Multiselect = false,
         };
@@ -442,20 +443,20 @@ internal sealed class AddToLaunchpadDialog : Window
             string path = Environment.ExpandEnvironmentVariables(_localPath.Text.Trim().Trim('"'));
             if (path.Length == 0)
             {
-                _status.Text = "请选择 .exe 或 .lnk 应用文件";
+                _status.Text = Loc.T("Choose an .exe or .lnk app file.");
                 return;
             }
             bool allowed = path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
                            || path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
             if (!allowed || !System.IO.File.Exists(path))
             {
-                _status.Text = "请选择有效的 .exe 或 .lnk 文件";
+                _status.Text = Loc.T("Choose a valid .exe or .lnk file.");
                 return;
             }
             _busy = true;
             _addButton.IsEnabled = false;
             _addButton.Opacity = 0.5;
-            _status.Text = "正在添加到启动台…";
+            _status.Text = Loc.T("Adding to Launchpad…");
             try
             {
                 var result = await Task.Run(() =>
@@ -468,7 +469,7 @@ internal sealed class AddToLaunchpadDialog : Window
                 });
                 if (result.DockFailed)
                 {
-                    _status.Text = "已加入启动台，但固定到程序坞时保存配置失败";
+                    _status.Text = Loc.T("Added to Launchpad, but the Dock configuration could not be saved.");
                     return;
                 }
                 if (result.Added > 0 || (result.Added == 0 && result.Existing > 0 && alsoDock))
@@ -477,12 +478,12 @@ internal sealed class AddToLaunchpadDialog : Window
                     Close();
                     return;
                 }
-                _status.Text = result.Added == 0 ? "该应用已在启动台中" : result.Added == -1 ? "保存配置失败" : "请选择有效的 .exe 或 .lnk 文件";
+                _status.Text = result.Added == 0 ? Loc.T("This app is already in Launchpad.") : result.Added == -1 ? Loc.T("Could not save configuration.") : Loc.T("Choose a valid .exe or .lnk file.");
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "Adding local app to Launchpad");
-                _status.Text = "添加失败，详情见日志";
+                _status.Text = Loc.T("Could not add the app. See the log for details.");
             }
             finally
             {
@@ -496,13 +497,13 @@ internal sealed class AddToLaunchpadDialog : Window
         string name = _webName.Text.Trim();
         if (name.Length == 0)
         {
-            _status.Text = "请输入应用名称";
+            _status.Text = Loc.T("Enter an app name.");
             _webName.Focus();
             return;
         }
         if (!WebApps.TryNormalizeUrl(_webUrl.Text, out string url))
         {
-            _status.Text = "请输入有效的网址（例如 https://www.example.com）";
+            _status.Text = Loc.T("Enter a valid URL, such as https://www.example.com.");
             _webUrl.Focus();
             return;
         }
@@ -515,15 +516,15 @@ internal sealed class AddToLaunchpadDialog : Window
                 Close();
                 return;
             }
-            _status.Text = "该网址已在启动台中";
+            _status.Text = Loc.T("This URL is already in Launchpad.");
             return;
         }
 
         _busy = true;
         _addButton.IsEnabled = false;
         _addButton.Opacity = 0.5;
-        _addLabel.Text = "添加中…";
-        _status.Text = "正在联网获取网站图标并缓存到本地…";
+        _addLabel.Text = Loc.T("Adding…");
+        _status.Text = Loc.T("Downloading the site icon…");
         try
         {
             string iconPath = await Task.Run(() => WebApps.EnsureIcon(name, url));
@@ -535,26 +536,26 @@ internal sealed class AddToLaunchpadDialog : Window
                 Close();
                 return;
             }
-            _status.Text = duplicated ? "该网址已在启动台中" : added == -1 ? "保存配置失败" : "网址无效";
+            _status.Text = duplicated ? Loc.T("This URL is already in Launchpad.") : added == -1 ? Loc.T("Could not save configuration.") : Loc.T("Invalid URL.");
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Adding web app to Launchpad");
-            _status.Text = "添加失败，详情见日志";
+            _status.Text = Loc.T("Could not add the app. See the log for details.");
         }
         finally
         {
             _busy = false;
             _addButton.IsEnabled = true;
             _addButton.Opacity = 1;
-            _addLabel.Text = "添加";
+            _addLabel.Text = Loc.T("Add");
         }
     }
 
     /// <summary>弹出对话框；添加成功返回 true。</summary>
-    public static bool Ask(Window? owner)
+    public static bool Ask(Window? owner, bool startWithWeb = false)
     {
-        var dialog = new AddToLaunchpadDialog();
+        var dialog = new AddToLaunchpadDialog(startWithWeb);
         if (owner is not null && owner.IsVisible) dialog.Owner = owner;
         return dialog.ShowDialog() == true;
     }

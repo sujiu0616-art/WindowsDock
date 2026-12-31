@@ -40,6 +40,28 @@ public class ConfigPersistenceTests : IDisposable
     static string ExeInSystem32(string name) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), name);
 
     [Fact]
+    public void New_configuration_keeps_tour_pending_until_dismissed()
+    {
+        var fresh = DockConfig.LoadOrCreate();
+        Assert.True(fresh.WelcomeTourPending);
+        Assert.True(DockConfig.LoadOrCreate().WelcomeTourPending);
+
+        Assert.True(DockConfig.TryUpdate(c => { c.WelcomeTourPending = false; return true; }));
+        var loaded = DockConfig.LoadOrCreate();
+        Assert.False(loaded.WelcomeTourPending);
+        Assert.Equal(fresh.Items.Select(i => i.Target), loaded.Items.Select(i => i.Target));
+    }
+
+    [Fact]
+    public void Existing_configuration_without_tour_field_does_not_start_a_tour()
+    {
+        Directory.CreateDirectory(DockConfig.Folder);
+        File.WriteAllText(DockConfig.FilePath, "{ \"Version\": 2, \"Settings\": {}, \"Items\": [] }");
+
+        Assert.False(DockConfig.LoadOrCreate().WelcomeTourPending);
+    }
+
+    [Fact]
     public void Corrupt_json_is_backed_up_before_a_fresh_config_is_written()
     {
         Directory.CreateDirectory(DockConfig.Folder);

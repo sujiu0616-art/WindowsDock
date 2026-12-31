@@ -26,6 +26,7 @@ internal sealed partial class SettingsWindow : Window
     readonly Action _reopen;
     readonly Action _addApp;
     readonly Action _quit;
+    readonly Action _showWelcomeTour;
     readonly UiTheme _theme;
     readonly Brush _text, _subtle;
     readonly FontFamily _font = Typo.Ui;
@@ -53,7 +54,7 @@ internal sealed partial class SettingsWindow : Window
     bool _flatCheckQueued;
 
     public SettingsWindow(DockSettings settings, Func<bool> apply, bool autoStart, Action<bool> setAutoStart,
-        Action reopen, Action addApp, Action quit)
+        Action reopen, Action addApp, Action quit, Action showWelcomeTour)
     {
         _settings = settings;
         _apply = apply;
@@ -61,6 +62,7 @@ internal sealed partial class SettingsWindow : Window
         _reopen = reopen;
         _addApp = addApp;
         _quit = quit;
+        _showWelcomeTour = showWelcomeTour;
         bool dark = Theme.IsDark;
         _theme = new UiTheme(dark);
         _text = _theme.Text;

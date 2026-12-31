@@ -34,6 +34,25 @@ public class LocTests
         }
     }
 
+    [Theory]
+    [InlineData("zh-CN")]
+    [InlineData("it")]
+    public void Recommended_layout_tip_is_translated(string language)
+    {
+        Loc.Init(language);
+        try
+        {
+            foreach (string key in new[]
+            {
+                "Recommended layout", "For the best experience, try these settings. Windows taskbar options appear on supported Windows builds.",
+                "Windows Settings", "Windows dock Settings", "Personalization", "Taskbar", "Taskbar behaviors",
+                "Taskbar position", "Taskbar size", "Small", "Dock position", "Music island position", "Top", "Bottom"
+            })
+                Assert.NotEqual(key, Loc.T(key));
+        }
+        finally { Loc.Init("en"); }
+    }
+
     [Fact]
     public void A_text_without_translation_falls_back_to_English()
     {

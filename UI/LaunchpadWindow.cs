@@ -1685,9 +1685,9 @@ internal sealed class LaunchpadWindow : Window
         {
             string webUrl = entry.WebUrl ?? entry.Shortcut;
             if (LaunchpadPins.IsWebAppInDock(webUrl))
-                menu.Add("从拓展坞移除", () => { LaunchpadPins.UnpinWebAppFromDock(webUrl); FocusSearch(); });
+                menu.Add(Loc.T("Remove from Dock"), () => { LaunchpadPins.UnpinWebAppFromDock(webUrl); FocusSearch(); });
             else
-                menu.Add("添加到拓展坞", () => { LaunchpadPins.PinWebAppToDock(entry); FocusSearch(); });
+                menu.Add(Loc.T("Add to Dock"), () => { LaunchpadPins.PinWebAppToDock(entry); FocusSearch(); });
             menu.Add("从启动台移除", () => RemoveFromLaunchpad(entry));
             _menu = menu;
             menu.Closed += AfterMenuClosed;
@@ -1718,24 +1718,24 @@ internal sealed class LaunchpadWindow : Window
             isChecked: admin, enabled: CanRunAsAdmin(entry));
 
         // 图标：也只写应用设置，只影响外观，不往 Dock 里塞条目
-        options.Add("选择图标…", () => PickIcon(entry));
+        options.Add(Loc.T("Choose icon…"), () => PickIcon(entry));
         if (!string.IsNullOrWhiteSpace(app?.IconPath ?? pinned?.IconPath))
-            options.Add("恢复默认图标", () => SetIcon(entry, () => AppOverrides.SetPath(entry.Shortcut, null)));
-        var style = options.AddSubmenu("图标样式");
+            options.Add(Loc.T("Restore default icon"), () => SetIcon(entry, () => AppOverrides.SetPath(entry.Shortcut, null)));
+        var style = options.AddSubmenu(Loc.T("Icon style"));
         string? current = (app?.IconStyle ?? pinned?.IconStyle)?.Trim().ToLowerInvariant();
-        style.Add("跟随默认", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, null)),
+        style.Add(Loc.T("Use default"), () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, null)),
             isChecked: string.IsNullOrEmpty(current) || current == "auto");
-        style.Add("白色底板", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "white")),
+        style.Add(Loc.T("White plate"), () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "white")),
             isChecked: current == "white");
-        style.Add("深色底板", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "dark")),
+        style.Add(Loc.T("Dark plate"), () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "dark")),
             isChecked: current is "dark" or "black");
-        style.Add("吸色填满", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "fill")),
+        style.Add(Loc.T("Fill"), () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "fill")),
             isChecked: current == "fill");
-        style.Add("保持原样", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "raw")),
+        style.Add(Loc.T("Original"), () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "raw")),
             isChecked: current == "raw");
 
         // 已经在 Dock 里就不再重复给"添加"入口（同一条加两次没有意义）
-        if (pinned is null) menu.Add("添加到拓展坞", () =>
+        if (pinned is null) menu.Add(Loc.T("Add to Dock"), () =>
         {
             PinnedEntries.Pin([entry.Shortcut]);
             FocusSearch();

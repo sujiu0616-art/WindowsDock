@@ -60,6 +60,7 @@ internal sealed class DockItemView
     }
 
     public DockItem Item { get; }
+    public Rect MainBounds => _lastMain;
 
     BitmapScalingMode _scaling = BitmapScalingMode.HighQuality;
 

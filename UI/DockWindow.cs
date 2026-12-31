@@ -20,7 +20,7 @@ namespace WindowsDock.UI;
 /// the running dots, owns the magnification / auto-hide / bounce animations and drives the
 /// backdrop plate. Only the dock area is hit-testable; elsewhere clicks fall through.
 /// </summary>
-internal sealed class DockWindow : Window
+internal sealed partial class DockWindow : Window
 {
     const double RevealDelayMs = 150;
     // Dock 停留保护：原 350ms + 0.25s + 0.6s - 0.4s - 0.2s = 600ms，指针离开 Dock/岛后保持停留再开始收起（用户 2026-12-20 指定）。
@@ -2054,7 +2054,7 @@ internal sealed class DockWindow : Window
         if (settingsFront && _hideRequested) SetHideRequested(false, "settings-foreground");
         // 启动台开着时 Dock 常驻：任何触发隐藏的窗口切换都不能把它收回去
         if (_launchpadOpen && _hideRequested) SetHideRequested(false, "launchpad-open");
-        bool wantHide = !bouncing && !_menuOpen && !_dragging && !settingsFront && !_launchpadOpen
+        bool wantHide = !bouncing && !_menuOpen && !_dragging && !settingsFront && !_launchpadOpen && _welcomeTour is null
             && (_hideRequested || forceDesktopOnlyHide);
         double hideTarget = 0;
         if (wantHide && !_lockOpen)
@@ -2200,6 +2200,7 @@ internal sealed class DockWindow : Window
                 item.Presence);
         }
 
+        UpdateWelcomeHighlight();
         UpdatePlate(slide);
         UpdateHitZone();
         UpdateLabel(iconBase);
@@ -3090,9 +3091,9 @@ internal sealed class DockWindow : Window
                     Log.Info($"Open at Login: {item.Name} = {next}");
                 }, isChecked: atStart);
             }
-            options.Add("选择图标…", () => PickIcon(item));
+            options.Add(Loc.T("Choose icon…"), () => PickIcon(item));
             if (!string.IsNullOrWhiteSpace(_config.AppOverrideFor(item.Target)?.IconPath))
-                options.Add("恢复默认图标", () =>
+                options.Add(Loc.T("Restore default icon"), () =>
                 {
                     AppOverrides.SetPath(item.Target, null);
                     Icons.Forget(item.Target);
@@ -3100,15 +3101,15 @@ internal sealed class DockWindow : Window
                 });
 
             // 图标样式逐项指定：默认规则是白底；个别图标可以单独改成白底/深色底/吸色/保持原样。
-            var styleMenu = options.AddSubmenu("图标样式");
+            var styleMenu = options.AddSubmenu(Loc.T("Icon style"));
             // AppOverrides 是唯一真相源（Dock 和启动台都写这里、都按最后一次修改显示）
             string? current = _config.AppOverrideFor(item.Target)?.IconStyle?.Trim().ToLowerInvariant();
-            styleMenu.Add("跟随默认", () => SetIconStyle(item, null),
+            styleMenu.Add(Loc.T("Use default"), () => SetIconStyle(item, null),
                 isChecked: string.IsNullOrEmpty(current) || current == "auto");
-            styleMenu.Add("白色底板", () => SetIconStyle(item, "white"), isChecked: current == "white");
-            styleMenu.Add("深色底板", () => SetIconStyle(item, "dark"), isChecked: current is "dark" or "black");
-            styleMenu.Add("吸色填满", () => SetIconStyle(item, "fill"), isChecked: current == "fill");
-            styleMenu.Add("保持原样", () => SetIconStyle(item, "raw"), isChecked: current == "raw");
+            styleMenu.Add(Loc.T("White plate"), () => SetIconStyle(item, "white"), isChecked: current == "white");
+            styleMenu.Add(Loc.T("Dark plate"), () => SetIconStyle(item, "dark"), isChecked: current is "dark" or "black");
+            styleMenu.Add(Loc.T("Fill"), () => SetIconStyle(item, "fill"), isChecked: current == "fill");
+            styleMenu.Add(Loc.T("Original"), () => SetIconStyle(item, "raw"), isChecked: current == "raw");
             var revealPath = RevealPathOf(item);
             options.Add(Loc.T("Show in File Explorer"), () => Reveal(revealPath!), enabled: revealPath is not null);
             menu.AddSeparator();
@@ -3315,7 +3316,7 @@ internal sealed class DockWindow : Window
             return;
         }
         var window = new SettingsWindow(_config.Settings, ApplySettings, AutoStart.IsEnabled, SetStartWithWindows, ReopenSettings,
-            () => AddToLaunchpadDialog.Ask(_settingsWindow), () => Application.Current.Shutdown());
+            () => AddToLaunchpadDialog.Ask(_settingsWindow), () => Application.Current.Shutdown(), ShowWelcomeTour);
         _settingsWindow = window;
         window.Closed += (s, _) =>
         {

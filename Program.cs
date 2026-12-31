@@ -84,6 +84,9 @@ internal sealed class App : Application
         backdrop.Show();
         _dock = new DockWindow(config, backdrop);
         _dock.Show();
+        if (config.WelcomeTourPending && !AutoStart.IsAutoStartLaunch && !config.IsDegradedUnsaved)
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                new Action(_dock.ShowWelcomeTourIfPending));
     }
 
     static void WaitForExplorer()

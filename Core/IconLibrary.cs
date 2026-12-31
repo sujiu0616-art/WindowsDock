@@ -16,7 +16,7 @@ internal sealed record IconLibraryEntry(string Key, string Aumid, string Style, 
 /// <summary>
 /// 内置默认图标库：25 个 Windows / Microsoft 系统应用按默认图标样式
 /// （白色底板，Xbox 深色/黑色底板）预渲染成 256px PNG，浅色/深色主题各一份，嵌进程序作为
-/// WindowsDock 的默认图标与默认 Dock 清单来源。不再依赖每台机器上 Windows 自己导出的系统图标。
+/// WindowsDock 的内置图标来源。首次 Dock 清单由 <see cref="DefaultApps"/> 单独维护。
 ///
 /// 改了 IconArt 的底板/描边规则后要重新导出（Debug 构建）：
 ///   WindowsDock.exe --export-icon-library app\Icons
@@ -26,7 +26,7 @@ internal static class IconLibrary
 {
     public const int Pixels = 256;
 
-    // 顺序就是默认 Dock 清单里的顺序（Start 按钮由 DefaultApps 放在最前面）。
+    // 图标库顺序独立于首次 Dock 清单。
     public static readonly IReadOnlyList<IconLibraryEntry> Entries =
     [
         new("settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "white"),

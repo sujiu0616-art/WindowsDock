@@ -26,6 +26,7 @@ internal sealed partial class SettingsWindow
             BuildUpdateRow(),
             BuildToggleRow(Loc.T("Check for updates automatically"), null,
                 _settings.AutoCheckUpdates, v => _settings.AutoCheckUpdates = v),
+            ClickableRow(LabelStack(Loc.T("Welcome tour"), Loc.T("Explore the Dock and Launchpad"), _font, _text, _subtle), _showWelcomeTour),
             BuildRepoRow()),
         Section(Loc.T("Quit"), ActionRow(Loc.T("Quit {0}", AppInfo.Name), _quit, _theme.Danger)));
 

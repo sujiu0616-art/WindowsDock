@@ -1,33 +1,33 @@
 namespace WindowsDock.Core;
 
 /// <summary>
-/// Builds the first-run dock from the Windows / Microsoft system apps in the bundled icon library.
-/// 顺序就是 <see cref="IconLibrary.Entries"/> 的顺序；本机没装的那条会跳过（FromAumid 拿不到显示名）。
+/// Builds the first-run Dock. The icon library remains available for all apps.
+/// 本机没有注册的应用会跳过，已有配置不会重新生成。
 /// </summary>
 internal static class DefaultApps
 {
+    internal const string ComputerTarget = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+    internal static IReadOnlyList<string> Targets { get; } =
+    [
+        LibraryTarget("settings"),
+        LibraryTarget("edge"),
+        ComputerTarget,
+        LibraryTarget("notepad")
+    ];
+
+    static string LibraryTarget(string key) => IconLibrary.Entries.First(e => e.Key == key).Target;
+
     public static List<DockItemConfig> Discover()
     {
         var result = new List<DockItemConfig> { StartMenu.CreateConfig() };
-        foreach (var entry in IconLibrary.Entries)
+        foreach (string target in Targets)
         {
-            var item = FromAumid(entry.Aumid, entry.Style);
-            if (item is not null) result.Add(item);
-        }
-
-        if (result.Count == 1)
-        {
-            var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-            result.Add(new DockItemConfig { Name = Loc.T("File Explorer"), Target = explorer, IconStyle = "white" });
+            string? name = ShellItems.DisplayName(target);
+            if (string.IsNullOrWhiteSpace(name) && target == ComputerTarget) name = Loc.T("This PC");
+            if (!string.IsNullOrWhiteSpace(name))
+                result.Add(new DockItemConfig { Name = name, Target = target, IconStyle = "white" });
         }
         return result;
-    }
-
-    static DockItemConfig? FromAumid(string? aumid, string style)
-    {
-        if (aumid is null) return null;
-        var target = ShellItems.AppsFolder + aumid;
-        var name = ShellItems.DisplayName(target);
-        return string.IsNullOrWhiteSpace(name) ? null : new DockItemConfig { Name = name, Target = target, IconStyle = style };
     }
 }
