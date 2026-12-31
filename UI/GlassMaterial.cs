@@ -239,7 +239,8 @@ internal sealed class GlassMaterial
                         using (PerfTrace.Measure("glass.blur-soft"))
                             LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
                         using (PerfTrace.Measure("glass.blur-rim"))
-                            LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
+                            if (!RimBlur.TryBlur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx))
+                                LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
                     }
                     var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
                         plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);

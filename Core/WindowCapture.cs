@@ -259,6 +259,9 @@ internal sealed class WindowCapturePool
     readonly object _d3dLock = new();
     readonly Dictionary<IntPtr, Entry> _entries = new();
     readonly Dictionary<IntPtr, long> _failedUntil = new();
+    readonly HashSet<IntPtr> _starting = new();
+    int _captureGeneration;
+    static volatile bool _supported;
     IntPtr _device, _context;
     IDirect3DDevice? _winrtDevice;
     bool _unsupported;
@@ -268,7 +271,13 @@ internal sealed class WindowCapturePool
     {
         get
         {
-            try { return GraphicsCaptureSession.IsSupported(); }
+            if (_supported) return true;
+            try
+            {
+                bool supported = GraphicsCaptureSession.IsSupported();
+                if (supported) _supported = true;
+                return supported;
+            }
             catch (Exception) { return false; }
         }
     }
@@ -277,11 +286,14 @@ internal sealed class WindowCapturePool
     public void Update(IReadOnlyList<WindowSpot> wanted, RECT region)
     {
         if (_unsupported || !IsSupported) return;
-        if (!EnsureDevice()) return;
+        bool deviceReady;
+        using (PerfTrace.Measure("glass.session-device")) deviceReady = EnsureDevice();
+        if (!deviceReady) return;
         long now = Environment.TickCount64;
         var wantedSet = new HashSet<IntPtr>(wanted.Count);
         var active = new List<(Entry Entry, WindowSpot Spot)>(wanted.Count);
         var missing = new List<WindowSpot>();
+        using (PerfTrace.Measure("glass.session-bookkeeping"))
         lock (_gate)
         {
             foreach (var w in wanted)
@@ -313,6 +325,7 @@ internal sealed class WindowCapturePool
         }
         if (active.Count > 0)
         {
+            using var timing = PerfTrace.Measure("glass.session-slots");
             lock (_d3dLock)
             {
                 foreach (var (e, spot) in active)
@@ -321,23 +334,42 @@ internal sealed class WindowCapturePool
                 }
             }
         }
-        foreach (var spot in missing)
+        foreach (var spot in missing) StartMissing(spot, region, now);
+    }
+
+    void StartMissing(WindowSpot spot, RECT region, long now)
+    {
+        int generation;
+        lock (_gate)
         {
-            lock (_gate) if (_failedUntil.ContainsKey(spot.Hwnd)) continue;
-            if (!IsWindow(spot.Hwnd)) continue;
-            try
+            if (_failedUntil.ContainsKey(spot.Hwnd) || _entries.ContainsKey(spot.Hwnd) || !_starting.Add(spot.Hwnd)) return;
+            generation = _captureGeneration;
+        }
+        bool failed = false;
+        try
+        {
+            if (!IsWindow(spot.Hwnd)) return;
+            bool started;
+            using (PerfTrace.Measure("glass.session-start")) started = Start(spot, region, now, generation);
+            if (started) return;
+            failed = true;
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            if (now - _lastStartFailLog > 5000)
             {
-                if (Start(spot, region, now)) continue;
+                _lastStartFailLog = now;
+                Log.Error(ex, "WindowCapture: WGC window start");
             }
-            catch (Exception ex)
+        }
+        finally
+        {
+            lock (_gate)
             {
-                if (now - _lastStartFailLog > 5000)
-                {
-                    _lastStartFailLog = now;
-                    Log.Error(ex, "WindowCapture: WGC window start");
-                }
+                _starting.Remove(spot.Hwnd);
+                if (failed && generation == _captureGeneration) _failedUntil[spot.Hwnd] = now + 1500;
             }
-            lock (_gate) _failedUntil[spot.Hwnd] = now + 1500;
         }
     }
 
@@ -347,6 +379,7 @@ internal sealed class WindowCapturePool
         List<Entry> close;
         lock (_gate)
         {
+            _captureGeneration++;
             close = [.. _entries.Values];
             _entries.Clear();
             _failedUntil.Clear();
@@ -393,18 +426,24 @@ internal sealed class WindowCapturePool
         }
     }
 
-    bool Start(WindowSpot spot, RECT region, long now)
+    bool Start(WindowSpot spot, RECT region, long now, int generation)
     {
         IntPtr hwnd = spot.Hwnd;
         var device = _winrtDevice;
         if (device is null) return false;
         GraphicsCaptureItem item;
-        try { item = GraphicsCaptureSource.CreateWindowItem(hwnd); }
+        try
+        {
+            using (PerfTrace.Measure("glass.session-item")) item = GraphicsCaptureSource.CreateWindowItem(hwnd);
+        }
         catch (Exception) { return false; }
         var size = item.Size;
         if (size.Width <= 0 || size.Height <= 0) return false;
-        var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, FrameBufferCount, size);
-        var session = pool.CreateCaptureSession(item);
+        Direct3D11CaptureFramePool pool;
+        using (PerfTrace.Measure("glass.session-pool"))
+            pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, FrameBufferCount, size);
+        GraphicsCaptureSession session;
+        using (PerfTrace.Measure("glass.session-create")) session = pool.CreateCaptureSession(item);
         try { session.IsCursorCaptureEnabled = false; } catch (Exception) { /* 旧系统没有 */ }
         if (!DisableBorder(session))
         {
@@ -421,8 +460,19 @@ internal sealed class WindowCapturePool
         TypedEventHandler<Direct3D11CaptureFramePool, object> handler = (s, _) => OnFrame(e, s);
         e.Handler = handler;
         pool.FrameArrived += handler;
-        lock (_gate) _entries[hwnd] = e;
-        try { session.StartCapture(); }
+        try
+        {
+            lock (_gate)
+            {
+                if (generation != _captureGeneration)
+                {
+                    QueueClose(e);
+                    return false;
+                }
+                _entries[hwnd] = e;
+                using (PerfTrace.Measure("glass.session-begin")) session.StartCapture();
+            }
+        }
         catch (Exception)
         {
             lock (_gate) if (_entries.TryGetValue(hwnd, out var cur) && cur == e) _entries.Remove(hwnd);
