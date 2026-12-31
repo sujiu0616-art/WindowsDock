@@ -11,13 +11,14 @@ namespace WindowsDock.Core;
 internal sealed class LaunchpadEntry
 {
     public LaunchpadEntry(string name, string shortcut, string? target = null, bool custom = false,
-        string? webUrl = null, string? iconPath = null)
+        string? webUrl = null, string? iconPath = null, string? webBrowser = null)
     {
         Name = name;
         Shortcut = shortcut;
         Target = target;
         IsCustom = custom;
         WebUrl = webUrl;
+        WebBrowser = webBrowser;
         IconPath = iconPath;
         Lowered = name.ToLowerInvariant();
         Letters = KeepLetters(Lowered);
@@ -42,6 +43,7 @@ internal sealed class LaunchpadEntry
 
     /// <summary>网页应用（不走本地 shell 图标/定位，点击用浏览器 --app=URL 打开）。</summary>
     public string? WebUrl { get; }
+    public string? WebBrowser { get; }
     public bool IsWebApp => !string.IsNullOrWhiteSpace(WebUrl);
     /// <summary>网页应用缓存的网站图标文件（或自定义图标文件）。</summary>
     public string? IconPath { get; }
@@ -926,7 +928,7 @@ internal static class LaunchpadModel
             }
             if (entry.IsWebApp)
             {
-                WebApps.Open(entry.WebUrl!);
+                WebApps.Open(entry.WebUrl!, entry.WebBrowser);
                 LaunchStats.Note(entry.WebUrl);   // 本地程序走 Launcher 那边记，网页应用在这里记
                 return;
             }

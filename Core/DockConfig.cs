@@ -241,6 +241,9 @@ internal sealed class DockItemConfig
     /// <summary>网页应用的网址（非空表示网页应用；Target 同样存网址便于标识）。</summary>
     public string? Url { get; set; }
 
+    /// <summary>网页快捷方式使用的浏览器。空值保留旧版自动选择行为。</summary>
+    public string? WebBrowser { get; set; }
+
     /// <summary>旧版字段（登录时启动）。新改动一律写 <see cref="DockConfig.AppOverrides"/>，这里只为兼容已有配置。</summary>
     public bool OpenAtStart { get; set; }
 

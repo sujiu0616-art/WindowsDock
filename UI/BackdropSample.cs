@@ -127,11 +127,16 @@ internal static class BackdropSample
     const int MaxDeskStrips = 2;
     static readonly List<DeskStrip> DeskStrips = new(MaxDeskStrips);
 
-    /// <summary>Dock 与岛都藏了：把所有 WGC 会话停掉，顺手清理已关闭窗口的缓存表面。</summary>
+    /// <summary>Dock 与岛都藏了：停止 WGC，并在抓取锁内异步释放回退位图。</summary>
     public static void ReleaseLiveCaptures()
     {
         LivePool.ReleaseAll();
-        TrimWinSurfaces();
+        // PrintWindow can take time. Never wait for GrabLock on the UI thread.
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            lock (GrabLock)
+                foreach (var entry in WinSurfaces.ToArray()) DisposeSurface(entry.Key, entry.Value);
+        });
     }
 
     static bool GrabWgc(RECT r, byte[] pixels)
@@ -345,9 +350,13 @@ internal static class BackdropSample
         if (!GetWindowRect(hwnd, out var wr)) return;
         var s = EnsureWinSurface(hwnd, wr.Width, wr.Height);
         if (s is null) return;
-        if (!PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT)) return;
-        GdiFlush();
-        CopySurfaceCrop(s, wr, r, pixels);
+        try
+        {
+            if (!PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT)) return;
+            GdiFlush();
+            CopySurfaceCrop(s, wr, r, pixels);
+        }
+        finally { ReleaseTransientSurface(hwnd, s); }
     }
 
     static void CopySurfaceCrop(WinSurface s, RECT wr, RECT r, byte[] pixels)
@@ -400,15 +409,28 @@ internal static class BackdropSample
     {
         public IntPtr Dc, Bmp, Bits, Old;
         public int W, H;
+        public long Bytes, LastUse;
     }
 
+    // Access is serialized by GrabLock. Oversized surfaces are never retained.
     static readonly Dictionary<IntPtr, WinSurface> WinSurfaces = new();
+    static long _surfaceBytes, _surfaceUse;
 
     static WinSurface? EnsureWinSurface(IntPtr hwnd, int ww, int wh)
     {
-        if (ww < 1 || wh < 1) return null;
-        if (WinSurfaces.TryGetValue(hwnd, out var s) && s.W == ww && s.H == wh) return s;
+        long bytes = BitmapCacheBudget.BytesFor(ww, wh);
+        if (bytes == 0) return null;
+        if (WinSurfaces.TryGetValue(hwnd, out var s) && s.W == ww && s.H == wh)
+        {
+            s.LastUse = ++_surfaceUse;
+            return s;
+        }
         if (s is not null) DisposeSurface(hwnd, s);
+        while (BitmapCacheBudget.NeedsEviction(_surfaceBytes, bytes) && WinSurfaces.Count > 0)
+        {
+            var oldest = WinSurfaces.MinBy(entry => entry.Value.LastUse);
+            DisposeSurface(oldest.Key, oldest.Value);
+        }
         IntPtr screen = GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero) return null;
         try
@@ -429,8 +451,14 @@ internal static class BackdropSample
                 return null;
             }
             IntPtr old = SelectObject(dc, bmp);
-            s = new WinSurface { Dc = dc, Bmp = bmp, Bits = bits, Old = old, W = ww, H = wh };
-            WinSurfaces[hwnd] = s;
+            s = new WinSurface { Dc = dc, Bmp = bmp, Bits = bits, Old = old, W = ww, H = wh,
+                Bytes = bytes, LastUse = ++_surfaceUse };
+            if (BitmapCacheBudget.CanRetain(bytes))
+            {
+                WinSurfaces[hwnd] = s;
+                _surfaceBytes += bytes;
+            }
+            if (GlassMonitor.Enabled) GlassMonitor.Note($"fallback DIB allocated {bytes} bytes retained={BitmapCacheBudget.CanRetain(bytes)} cacheCount={WinSurfaces.Count} cacheBytes={_surfaceBytes}");
             return s;
         }
         finally { ReleaseDC(IntPtr.Zero, screen); }
@@ -438,10 +466,22 @@ internal static class BackdropSample
 
     static void DisposeSurface(IntPtr hwnd, WinSurface s)
     {
+        WinSurfaces.Remove(hwnd);
+        _surfaceBytes -= s.Bytes;
+        FreeWinSurface(s);
+        if (GlassMonitor.Enabled) GlassMonitor.Note($"fallback DIB released {s.Bytes} bytes cacheCount={WinSurfaces.Count} cacheBytes={_surfaceBytes}");
+    }
+
+    static void ReleaseTransientSurface(IntPtr hwnd, WinSurface s)
+    {
+        if (!WinSurfaces.TryGetValue(hwnd, out var cached) || !ReferenceEquals(cached, s)) FreeWinSurface(s);
+    }
+
+    static void FreeWinSurface(WinSurface s)
+    {
         SelectObject(s.Dc, s.Old);
         DeleteObject(s.Bmp);
         DeleteDC(s.Dc);
-        WinSurfaces.Remove(hwnd);
     }
 
     static bool GrabComposite(RECT r, byte[] pixels)
@@ -485,9 +525,13 @@ internal static class BackdropSample
         if (right <= left || bottom <= top) return;
         var s = EnsureWinSurface(hwnd, wr.Width, wr.Height);
         if (s is null) return;
-        if (PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT))
-            BitBlt(_cacheMemory, left - r.Left, top - r.Top, right - left, bottom - top,
-                s.Dc, left - wr.Left, top - wr.Top, SRCCOPY);
+        try
+        {
+            if (PrintWindow(hwnd, s.Dc, PW_RENDERFULLCONTENT))
+                BitBlt(_cacheMemory, left - r.Left, top - r.Top, right - left, bottom - top,
+                    s.Dc, left - wr.Left, top - wr.Top, SRCCOPY);
+        }
+        finally { ReleaseTransientSurface(hwnd, s); }
     }
 
     static bool IsSkipWindow(IntPtr h)

@@ -1000,6 +1000,7 @@ internal sealed class LaunchpadWindow : Window
     {
         var token = _cancel.Token;
         _lastOpenReusedList = false;
+        ApplyCachedPrefs();
 
         // F3 直接开「文件」页：跳过应用列表预热，先把面板弹出来（Loading…），桌面文件扫完一次画好。
         if (filesPage)
@@ -1009,8 +1010,6 @@ internal sealed class LaunchpadWindow : Window
             _desktopFiles = [];
             _scanning = true;
             SyncTabs();
-            await _prefsTask;
-            if (token.IsCancellationRequested || _closing) return;
             ShowLaunchpad();
             LoadDesktopFiles();
             _ = LoadAppsBehindFilesAsync(token);
@@ -1020,22 +1019,30 @@ internal sealed class LaunchpadWindow : Window
         // 45s 内存清理只断开非首屏图标的内存引用，磁盘 PNG 仍在；显示前并行读回，首帧就摆满。
         async Task RestoreCachedIcons(IReadOnlyList<LaunchpadEntry> entries)
         {
+            bool needsCategories = entries.Any(entry => !entry.HasCategory);
             try { await Task.Run(() => LaunchpadModel.FillCachedIcons(entries, token)); }
             catch (Exception ex) { Log.Error(ex, "Restoring cached launchpad icons"); }
+            if (token.IsCancellationRequested || _closing) return;
+            // Older caches may lack categories. Refresh once they have been assigned,
+            // without interrupting a search or a keyboard selection in progress.
+            if (needsCategories && !_filesPage && _search.Text.Length == 0 && _selected < 0)
+                ApplyFilter(preserveScroll: true);
+            foreach (var entry in entries)
+                if (_tilesByEntry.TryGetValue(entry, out var tiles))
+                    foreach (var tile in tiles) tile.SetIcon(entry.Icon);
         }
 
-        // 首帧布局前先等图标/偏好/分类都就位：首帧按最终列表一次画好，后面不再整棵 Rebuild 闪一下。
-        // 先复用上次已带图标的条目：首帧同步把图标填好，零空图；后台再刷新图标与扫描列表。
+        // Show the panel with available entries while missing icons and preferences load.
         var warm = LaunchpadModel.LoadWarm();
         if (warm is { Count: > 0 } && !token.IsCancellationRequested)
         {
             Log.Info($"Launchpad: showing {warm.Count} warm apps");
             _all = warm;
             _scanning = false;
-            await Task.WhenAll(RestoreCachedIcons(warm), _prefsTask);
-            if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(warm)) ApplyFilter();
             ShowLaunchpad();
+            await Task.WhenAll(RestoreCachedIcons(warm), _prefsTask);
+            if (token.IsCancellationRequested || _closing) return;
             LoadIcons(token);
             _ = RefreshFromScanAsync(token);
             return;
@@ -1048,10 +1055,10 @@ internal sealed class LaunchpadWindow : Window
             Log.Info($"Launchpad: showing {cached.Count} cached apps");
             _all = cached;
             _scanning = false;
-            await Task.WhenAll(RestoreCachedIcons(cached), _prefsTask);
-            if (token.IsCancellationRequested || _closing) return;
             if (!TryReuseBuiltList(cached)) ApplyFilter();
             ShowLaunchpad();
+            await Task.WhenAll(RestoreCachedIcons(cached), _prefsTask);
+            if (token.IsCancellationRequested || _closing) return;
             LoadIcons(token);
             _ = RefreshFromScanAsync(token);
             return;
@@ -1059,7 +1066,6 @@ internal sealed class LaunchpadWindow : Window
 
         // 没有缓存：先把窗口弹出来（显示"正在载入"），扫描在后台完成后再填列表，
         // 别让首次打开按 F4 后几秒钟屏幕上毫无反应。
-        await _prefsTask;
         ShowLaunchpad();
 
         try

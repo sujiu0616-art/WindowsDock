@@ -93,6 +93,19 @@ internal static class WebApps
         yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe");
     }
 
+    static IEnumerable<string> FirefoxCandidates()
+    {
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Mozilla Firefox", "firefox.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Mozilla Firefox", "firefox.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mozilla Firefox", "firefox.exe");
+    }
+
+    static IEnumerable<string> BraveCandidates()
+    {
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BraveSoftware", "Brave-Browser", "Application", "brave.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BraveSoftware", "Brave-Browser", "Application", "brave.exe");
+    }
+
     public static string? FindBrowser() => ChromeCandidates().Concat(EdgeCandidates()).FirstOrDefault(File.Exists);
 
     /// <summary>按名称（chrome / edge）或显式 exe 路径查找浏览器；找不到返回 null。</summary>
@@ -102,28 +115,57 @@ internal static class WebApps
         if (p.Length == 0) return null;
         if (p.Equals("chrome", StringComparison.OrdinalIgnoreCase)) return ChromeCandidates().FirstOrDefault(File.Exists);
         if (p.Equals("edge", StringComparison.OrdinalIgnoreCase)) return EdgeCandidates().FirstOrDefault(File.Exists);
+        if (p.Equals("firefox", StringComparison.OrdinalIgnoreCase)) return FirefoxCandidates().FirstOrDefault(File.Exists);
+        if (p.Equals("brave", StringComparison.OrdinalIgnoreCase)) return BraveCandidates().FirstOrDefault(File.Exists);
         try { if (File.Exists(p)) return Path.GetFullPath(p); } catch { }
         return null;
     }
 
-    public static void Open(string url)
+    internal static string? BrowserFromProcessName(string? name) => name?.ToLowerInvariant() switch
+    {
+        "chrome" => "chrome",
+        "msedge" => "edge",
+        "firefox" => "firefox",
+        "brave" => "brave",
+        _ => null,
+    };
+
+    public static void Open(string url, string? preference = null)
     {
         if (!TryNormalizeUrl(url, out string normalized)) return;
-        string? browser = FindBrowser();
+        bool specified = !string.IsNullOrWhiteSpace(preference);
+        string? browser = specified ? FindBrowserByName(preference!) : FindBrowser();
+        if (specified && browser is null)
+        {
+            MessageBox.Show(Loc.T("The browser saved for this web app is unavailable. Add the link again from your browser."),
+                AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         if (browser is not null)
         {
             try
             {
-                Process.Start(new ProcessStartInfo(browser)
+                var start = new ProcessStartInfo(browser)
                 {
                     UseShellExecute = false,
-                    Arguments = $"--app=\"{normalized}\" --window-size=1280,880",
-                })?.Dispose();
+                };
+                if (string.Equals(preference, "firefox", StringComparison.OrdinalIgnoreCase))
+                {
+                    start.ArgumentList.Add("-new-window");
+                    start.ArgumentList.Add(normalized);
+                }
+                else
+                {
+                    start.ArgumentList.Add($"--app={normalized}");
+                    start.ArgumentList.Add("--window-size=1280,880");
+                }
+                Process.Start(start)?.Dispose();
                 return;
             }
             catch (Exception ex)
             {
                 Log.Error(ex, $"Opening web app with {browser}");
+                if (specified) return;
             }
         }
         try

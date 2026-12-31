@@ -84,6 +84,9 @@ internal static class Loc
 
     static readonly Dictionary<string, string> It = new()
     {
+        ["Choose browser"] = "Scegli il browser",
+        ["The source browser could not be identified. Choose a browser for this web app."] = "Impossibile identificare il browser di origine. Scegli un browser per questa app web.",
+        ["The browser saved for this web app is unavailable. Add the link again from your browser."] = "Il browser salvato per questa app web non è disponibile. Aggiungi di nuovo il link dal browser.",
         ["Recommended layout"] = "Layout consigliato",
         ["For the best experience, try these settings. Windows taskbar options appear on supported Windows builds."] = "Per un’esperienza ottimale, prova queste impostazioni. Le opzioni della barra delle applicazioni sono disponibili nelle versioni di Windows compatibili.",
         ["Windows Settings"] = "Impostazioni di Windows",
@@ -364,6 +367,9 @@ internal static class Loc
     /// </summary>
     static readonly Dictionary<string, string> Zh = new()
     {
+        ["Choose browser"] = "选择浏览器",
+        ["The source browser could not be identified. Choose a browser for this web app."] = "无法识别链接来源浏览器。请选择此网页应用使用的浏览器。",
+        ["The browser saved for this web app is unavailable. Add the link again from your browser."] = "此网页应用保存的浏览器不可用。请从浏览器重新拖入链接。",
         ["Recommended layout"] = "推荐布局",
         ["For the best experience, try these settings. Windows taskbar options appear on supported Windows builds."] = "为获得更好的体验，建议使用以下设置。Windows 的任务栏选项仅在支持的版本中显示。",
         ["Windows Settings"] = "Windows 设置",

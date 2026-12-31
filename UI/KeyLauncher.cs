@@ -15,7 +15,7 @@ namespace WindowsDock.UI;
 internal static class KeyLauncher
 {
     const int WH_KEYBOARD_LL = 13;
-    const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
+    const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
     const uint WM_QUIT = 0x0012;
     const uint LLKHF_INJECTED = 0x10;
     const uint VK_ESCAPE = 0x1B;
@@ -68,7 +68,7 @@ internal static class KeyLauncher
     static uint _threadId;
     static bool _keyLog;
     static int _boundKey;
-    static long _lastOpenTicks;
+    [ThreadStatic] static HotkeyPressState? _presses;
     static long _lastModifierLog;
 
     /// <summary>
@@ -142,6 +142,7 @@ internal static class KeyLauncher
 
     static void HookLoop()
     {
+        _presses = new HotkeyPressState();
         _threadId = (uint)GetCurrentThreadId();
         _proc ??= Callback;
         // 时间戳先记：装好钩子的那一刻 _hook 就非零了，健康检查（NeedsRefresh）随时会读到它，
@@ -190,6 +191,9 @@ internal static class KeyLauncher
                 var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
                 if ((info.flags & LLKHF_INJECTED) != 0) return CallNextHookEx(_hook, code, wParam, lParam);
 
+                if (message == WM_KEYUP || message == WM_SYSKEYUP)
+                    _presses?.Release(info.vkCode);
+
                 if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
                 {
                     if (_keyLog)
@@ -227,49 +231,24 @@ internal static class KeyLauncher
                         return (IntPtr)1;
                     }
 
-                    bool modifiersHeld = (GetAsyncKeyState(0x12) & 0x8000) != 0
-                                        || (GetAsyncKeyState(0x11) & 0x8000) != 0
-                                        || (GetAsyncKeyState(0x10) & 0x8000) != 0
-                                        || (GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                    if (_boundKey != 0 && info.vkCode == (uint)_boundKey)
+                    bool launchpadKey = _boundKey != 0 && info.vkCode == (uint)_boundKey;
+                    bool filesKey = FilesKey != _boundKey && info.vkCode == (uint)FilesKey;
+                    if ((launchpadKey || filesKey) && _presses?.Press(info.vkCode) == true)
                     {
-                        if (modifiersHeld)
-                        {
-                            // 按了热键却没反应的一大来源：修饰键"卡住"（Win 键常因组合键残留）
-                            long t = Environment.TickCount64;
-                            if (t - _lastModifierLog > 5000)
-                            {
-                                _lastModifierLog = t;
-                                Log.Info("Launchpad key: a modifier key is held, ignored");
-                            }
-                            return CallNextHookEx(_hook, code, wParam, lParam);
-                        }
-                        long now = Environment.TickCount64;
-                        if (now - _lastOpenTicks > 220)
-                        {
-                            _lastOpenTicks = now;
-                            DispatchLaunchpad();
-                        }
-                    }
-                    // F3：直接打开启动台的「文件」页（和 F4 同样的修饰键/节流规则）。
-                    if (FilesKey != _boundKey && info.vkCode == (uint)FilesKey)
-                    {
+                        bool modifiersHeld = KeyDown(0x12) || KeyDown(0x11) || KeyDown(0x10)
+                                             || KeyDown(0x5B) || KeyDown(0x5C);
                         if (modifiersHeld)
                         {
                             long t = Environment.TickCount64;
                             if (t - _lastModifierLog > 5000)
                             {
                                 _lastModifierLog = t;
-                                Log.Info("Files page key: a modifier key is held, ignored");
+                                Log.Info($"Launchpad key {info.vkCode}: a modifier key is held, ignored");
                             }
                             return CallNextHookEx(_hook, code, wParam, lParam);
                         }
-                        long now = Environment.TickCount64;
-                        if (now - _lastOpenTicks > 220)
-                        {
-                            _lastOpenTicks = now;
-                            DispatchFilesPage();
-                        }
+                        if (launchpadKey) DispatchLaunchpad();
+                        else DispatchFilesPage();
                     }
                 }
             }
@@ -283,7 +262,6 @@ internal static class KeyLauncher
 
     static void DispatchFilesPage()
     {
-        Log.Info($"KeyLauncher: launchpad files hotkey fired (vk={FilesKey})");
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         dispatcher?.BeginInvoke(new Action(() =>
         {
@@ -296,6 +274,7 @@ internal static class KeyLauncher
                     else LaunchpadWindow.ShowFilesPage();
                 }
                 else LaunchpadWindow.Open(filesPage: true);
+                Log.Info($"KeyLauncher: launchpad files hotkey fired (vk={FilesKey})");
             }
             catch (Exception ex)
             {
@@ -306,9 +285,7 @@ internal static class KeyLauncher
 
     static void DispatchLaunchpad()
     {
-        // 记一条：排查"按了没反应"时，看日志里有没有这一行就能分清
-        // 是钩子没收到键（被 Fn 层 / 厂商驱动吃掉），还是收到了但打开失败。
-        Log.Info($"KeyLauncher: launchpad hotkey fired (vk={_boundKey})");
+        int key = _boundKey;
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         dispatcher?.BeginInvoke(new Action(() =>
         {
@@ -317,6 +294,7 @@ internal static class KeyLauncher
                 if (OnLaunchpadTap is not null) OnLaunchpadTap();
                 else if (LaunchpadWindow.IsOpen) LaunchpadWindow.CloseIfOpen();
                 else LaunchpadWindow.Open();
+                Log.Info($"KeyLauncher: launchpad hotkey fired (vk={key})");
             }
             catch (Exception ex)
             {

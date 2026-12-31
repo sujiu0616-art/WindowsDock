@@ -67,7 +67,7 @@ public class BufferCacheTests
                 var rented = BufferCache.Rent(buffer.Length);
                 if (ReferenceEquals(buffer, rented)) retainedBytes += buffer.Length;
             }
-            Assert.InRange(retainedBytes, 1, 10 * 1024 * 1024);
+            Assert.InRange(retainedBytes, 1, 4 * 1024 * 1024);
             Assert.True(retainedBytes < buffers.Sum(b => b.Length));
         }
         finally { BufferCache.Trim(); }

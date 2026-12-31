@@ -2690,6 +2690,27 @@ internal sealed partial class DockWindow : Window
     // 按拖拽数据对象缓存结果，别每移动一像素就重算一遍。
     IDataObject? _dragSource;
     List<string> _dragPaths = [];
+    IDataObject? _urlDragSource;
+    string? _dragUrl;
+    string? _dragBrowser;
+
+    string? DroppedUrl(IDataObject data)
+    {
+        if (ReferenceEquals(data, _urlDragSource)) return _dragUrl;
+        _urlDragSource = data;
+        _dragUrl = null;
+        object? Read(string format)
+        {
+            try { return data.GetDataPresent(format, false) ? data.GetData(format, false) : null; }
+            catch (Exception) { return null; } // Some drag sources cannot supply every advertised format.
+        }
+        if (WebLinkDrop.TryRead(Read, out string url)) _dragUrl = url;
+        return _dragUrl;
+    }
+
+    static DragDropEffects UrlDropEffect(DragDropEffects allowed) =>
+        (allowed & DragDropEffects.Link) != 0 ? DragDropEffects.Link :
+        (allowed & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.None;
 
     /// <summary>拖进来的条目（带一次拖拽内的缓存）。</summary>
     List<string> DroppedPaths(IDataObject data)
@@ -2731,6 +2752,13 @@ internal sealed partial class DockWindow : Window
     protected override void OnDragEnter(DragEventArgs e)
     {
         base.OnDragEnter(e);
+        IntPtr foreground = GetForegroundWindow();
+        _dragBrowser = null;
+        if (foreground != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(foreground, out uint pid);
+            _dragBrowser = WebApps.BrowserFromProcessName(ProcessNames.Of(pid));
+        }
         HandleDragOver(e);
     }
 
@@ -2745,6 +2773,9 @@ internal sealed partial class DockWindow : Window
         base.OnDragLeave(e);
         SetTrashDropHover(false);
         DropGhostAway();
+        _urlDragSource = null;
+        _dragUrl = null;
+        _dragBrowser = null;
     }
 
     static List<string> AllDroppedPaths(IDataObject data) =>
@@ -2779,7 +2810,12 @@ internal sealed partial class DockWindow : Window
         }
         SetTrashDropHover(false);
 
-        if (IsUrlDrag(e)) { e.Effects = DragDropEffects.Link; return; }
+        if (DroppedUrl(e.Data) is not null)
+        {
+            DropGhostAway();
+            e.Effects = UrlDropEffect(e.AllowedEffects);
+            return;
+        }
 
         var paths = DroppedPaths(e.Data);
         if (paths.Count == 0 || IsPinnedTarget(paths[0]))
@@ -2849,34 +2885,40 @@ internal sealed partial class DockWindow : Window
         e.Effects = DragDropEffects.Link;
     }
 
-    static bool IsUrlDrag(DragEventArgs e)
-    {
-        if (!e.Data.GetDataPresent(DataFormats.Text) && !e.Data.GetDataPresent(DataFormats.UnicodeText)) return false;
-        string? text = e.Data.GetData(DataFormats.UnicodeText) as string ?? e.Data.GetData(DataFormats.Text) as string;
-        return !string.IsNullOrWhiteSpace(text)
-            && (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-    }
-
     bool TryDropUrl(DragEventArgs e)
     {
-        if (!IsUrlDrag(e)) return false;
-        string? text = e.Data.GetData(DataFormats.UnicodeText) as string ?? e.Data.GetData(DataFormats.Text) as string;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        string url = text.Trim().Split('\n')[0].Trim();
-        string name = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
-        _ = AddWebAppFromDropAsync(name, url);
-        e.Effects = DragDropEffects.Link;
+        string? url = DroppedUrl(e.Data);
+        string? browser = _dragBrowser;
+        _urlDragSource = null;
+        _dragUrl = null;
+        _dragBrowser = null;
+        var effect = UrlDropEffect(e.AllowedEffects);
+        if (url is null || effect == DragDropEffects.None) return false;
+        browser ??= WebBrowserChoiceWindow.Choose();
+        if (browser is null)
+        {
+            e.Effects = DragDropEffects.None;
+            return true;
+        }
+        _ = AddWebAppFromDropAsync(url, browser);
+        e.Effects = effect;
         return true;
     }
 
-    static async Task AddWebAppFromDropAsync(string name, string url)
+    static async Task AddWebAppFromDropAsync(string url, string browser)
     {
         try
         {
-            if (!WebApps.TryNormalizeUrl(url, out string normalized) || LaunchpadPins.WebAppExists(normalized)) return;
-            string icon = await Task.Run(() => WebApps.EnsureIcon(name, normalized));
-            int added = LaunchpadPins.AddWebApp(name, normalized, icon, out bool duplicated);
-            Log.Info($"WebApp drop -> launchpad: {normalized} added={added} duplicate={duplicated}");
+            if (!WebApps.TryNormalizeUrl(url, out string normalized)) return;
+            bool changed = await Task.Run(() => LaunchpadPins.PinDroppedWebApp(normalized, browser));
+            if (changed)
+            {
+                string name = new Uri(normalized).Host;
+                string icon = await Task.Run(() => WebApps.EnsureIcon(name, normalized));
+                Icons.Forget(icon);
+                CommandLine.RequestReload();
+            }
+            Log.Info($"WebApp drop -> Dock: {normalized} changed={changed}");
         }
         catch (Exception ex) { Log.Error(ex, $"Adding dropped URL {url}"); }
     }
@@ -2953,7 +2995,7 @@ internal sealed partial class DockWindow : Window
     {
         if (item.IsWebApp)
         {
-            try { WebApps.Open(item.WebUrl!); }
+            try { WebApps.Open(item.WebUrl!, item.Config.WebBrowser); }
             catch (Exception ex) { Log.Error(ex, $"Opening web app {item.WebUrl}"); }
             Log.Info($"Launch: {item.Name} -> started (web app {item.WebUrl})");
             return;

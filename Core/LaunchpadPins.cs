@@ -33,7 +33,7 @@ internal static class LaunchpadPins
                 if (result.Any(e => e.IsWebApp && WebApps.SameUrl(e.WebUrl, url))) continue;
                 string name = WebAppDisplayName(item.Name, url);
                 string icon = !string.IsNullOrWhiteSpace(item.IconPath) ? item.IconPath! : WebApps.IconPathFor(url);
-                result.Add(CreateWebEntry(name, url, icon, custom: true));
+                result.Add(CreateWebEntry(name, url, icon, custom: true, item.WebBrowser));
                 added++;
                 continue;
             }
@@ -155,10 +155,10 @@ internal static class LaunchpadPins
 
     /// <summary>把启动台里的网页应用固定到程序坞（保留启动台条目，图标用已缓存的网站图标）。</summary>
     public static bool PinWebAppToDock(LaunchpadEntry entry) =>
-        PinWebAppToDock(entry.Name, entry.WebUrl, entry.IconPath);
+        PinWebAppToDock(entry.Name, entry.WebUrl, entry.IconPath, entry.WebBrowser);
 
     /// <summary>按名称/网址直接固定网页应用到程序坞（添加对话框的“同时添加到拓展坞”用）。</summary>
-    public static bool PinWebAppToDock(string? name, string? url, string? iconPath = null)
+    public static bool PinWebAppToDock(string? name, string? url, string? iconPath = null, string? browser = null)
     {
         if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
         string display = !string.IsNullOrWhiteSpace(name) ? name.Trim() : normalized;
@@ -173,6 +173,7 @@ internal static class LaunchpadPins
                 Name = display,
                 Target = normalized,
                 Url = normalized,
+                WebBrowser = browser,
                 IconPath = icon,
                 IconStyle = "raw",
             });
@@ -209,6 +210,48 @@ internal static class LaunchpadPins
         if (config.LaunchpadItems.Any(i => WebApps.SameUrl(i.Url, normalized) || WebApps.SameUrl(i.Target, normalized)))
             return true;
         return config.Items.Any(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+    }
+
+    /// <summary>Reuse an existing web entry and ensure it is present in both locations.</summary>
+    internal static bool EnsureDroppedWebApp(DockConfig config, string normalized, string iconPath, string? browser = null)
+    {
+        var launchpad = config.LaunchpadItems.FirstOrDefault(i => WebApps.SameUrl(i.Url, normalized)
+            || WebApps.SameUrl(i.Target, normalized));
+        var dock = config.Items.FirstOrDefault(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+        var source = launchpad ?? dock;
+        string name = WebAppDisplayName(source?.Name, normalized);
+        string icon = !string.IsNullOrWhiteSpace(source?.IconPath) ? source.IconPath! : iconPath;
+        bool changed = false;
+        if (launchpad is null)
+        {
+            config.LaunchpadItems.Add(new DockItemConfig { Name = name, Target = normalized, Url = normalized, IconPath = icon, IconStyle = "raw", WebBrowser = browser ?? source?.WebBrowser });
+            changed = true;
+        }
+        if (dock is null)
+        {
+            config.Items.Add(new DockItemConfig { Name = name, Target = normalized, Url = normalized, IconPath = icon, IconStyle = "raw", WebBrowser = browser ?? source?.WebBrowser });
+            changed = true;
+        }
+        if (!string.IsNullOrWhiteSpace(browser))
+        {
+            foreach (var item in new[] { launchpad, dock })
+            {
+                if (item is null || item.WebBrowser == browser) continue;
+                item.WebBrowser = browser;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    public static bool PinDroppedWebApp(string url, string? browser = null)
+    {
+        if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
+        bool changed = false;
+        bool ok = DockConfig.TryUpdate(config => changed = EnsureDroppedWebApp(config, normalized, WebApps.IconPathFor(normalized), browser));
+        if (!ok || !changed) return false;
+        CommandLine.RequestReload();
+        return true;
     }
 
     /// <summary>把网页应用加入启动台；已存在返回 0 且 duplicated=true，写入失败返回 -1。</summary>
@@ -301,8 +344,8 @@ internal static class LaunchpadPins
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : url;
     }
 
-    static LaunchpadEntry CreateWebEntry(string name, string url, string? iconPath, bool custom) =>
-        new(name, url, url, custom, webUrl: url, iconPath: iconPath);
+    static LaunchpadEntry CreateWebEntry(string name, string url, string? iconPath, bool custom, string? browser) =>
+        new(name, url, url, custom, webUrl: url, iconPath: iconPath, webBrowser: browser);
 
     /// <summary>清掉启动台手动条目里目标已经不存在（应用卸载/快捷方式失效）的本地应用，避免残留配置。</summary>
     public static int PruneUnavailable()

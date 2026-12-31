@@ -5,12 +5,12 @@ namespace WindowsDock.Core;
 ///
 /// 不能用 <see cref="ArrayPool{T}.Shared"/>：它按桶永久保留，音乐岛约 800 KB × 4 张、
 /// 展开后约 2 MB × 4 张，实测主进程里被它钉住 25 张 1 MB 数组（约 25 MB 常驻）。
-/// 这里按 64 KB 取整分桶、每桶最多留 4 张、全进程总计最多留 10 MB，超出的交还 GC。
+/// 这里按 64 KB 取整分桶、每桶最多留 4 张、全进程总计最多留 4 MB，超出的交还 GC。
 /// </summary>
 internal static class BufferCache
 {
     const int BucketStep = 64 * 1024;
-    const int MaxPooledBytes = 10 * 1024 * 1024;
+    const int MaxPooledBytes = 4 * 1024 * 1024;
     const int MaxPerBucket = 4;
 
     static readonly object Gate = new();

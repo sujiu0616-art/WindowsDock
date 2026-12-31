@@ -146,6 +146,9 @@ internal static class WindowList
 /// </summary>
 internal sealed class WindowCapturePool
 {
+    // Each WGC buffer covers the entire source window, even when only a narrow
+    // glass strip is used. Frames are copied and disposed in OnFrame.
+    const int FrameBufferCount = 1;
     const int D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20;
     const int D3D11_SDK_VERSION = 7;
     const int DXGI_FORMAT_B8G8R8A8_UNORM = 87;
@@ -400,7 +403,7 @@ internal sealed class WindowCapturePool
         catch (Exception) { return false; }
         var size = item.Size;
         if (size.Width <= 0 || size.Height <= 0) return false;
-        var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+        var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, FrameBufferCount, size);
         var session = pool.CreateCaptureSession(item);
         try { session.IsCursorCaptureEnabled = false; } catch (Exception) { /* 旧系统没有 */ }
         if (!DisableBorder(session))
@@ -545,7 +548,7 @@ internal sealed class WindowCapturePool
                 }
                 if (recreate && cs.Width > 0 && cs.Height > 0)
                 {
-                    try { sender.Recreate(_winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, cs); }
+                    try { sender.Recreate(_winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, FrameBufferCount, cs); }
                     catch (Exception) { }
                 }
             }
