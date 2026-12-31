@@ -233,10 +233,13 @@ internal sealed class GlassMaterial
                     var source = raw.AsSpan(0, bytes);
                     using (PerfTrace.Measure("glass.blur"))
                     {
-                        LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
+                        using (PerfTrace.Measure("glass.downsample"))
+                            LiquidGlass.Downsample2x(source, w, h, thumb.AsSpan(0, thumbBytes));
                         // 模糊层在 1/4 缩略图上计算，边缘层保留全分辨率。
-                        LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
-                        LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
+                        using (PerfTrace.Measure("glass.blur-soft"))
+                            LiquidGlass.Blur(thumb.AsSpan(0, thumbBytes), soft.AsSpan(0, thumbBytes), scratch.AsSpan(0, thumbBytes), tw, th, Math.Max(1, LiquidGlass.BlurRadiusPx / 2));
+                        using (PerfTrace.Measure("glass.blur-rim"))
+                            LiquidGlass.Blur(source, rim.AsSpan(0, bytes), scratch.AsSpan(0, bytes), w, h, LiquidGlass.RimBlurRadiusPx);
                     }
                     var localPlate = new RECT(plateSnapshot.Left - region.Left, plateSnapshot.Top - region.Top,
                         plateSnapshot.Right - region.Left, plateSnapshot.Bottom - region.Top);

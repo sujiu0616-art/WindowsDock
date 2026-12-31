@@ -162,9 +162,12 @@ internal static class BackdropSample
         if (w < 1 || hgt < 1 || pixels.Length < (long)w * hgt * 4) return false;
         if (!WindowCapturePool.IsSupported) return false;
         pixels.AsSpan(0, w * hgt * 4).Clear();
-        if (!FillDesktop(r, pixels)) return false;
-        var spots = WindowList.Under(r);
-        LivePool.Update(spots, r);
+        bool desktopReady;
+        using (PerfTrace.Measure("glass.desktop")) desktopReady = FillDesktop(r, pixels);
+        if (!desktopReady) return false;
+        List<WindowSpot> spots;
+        using (PerfTrace.Measure("glass.window-list")) spots = WindowList.Under(r);
+        using (PerfTrace.Measure("glass.session-update")) LivePool.Update(spots, r);
         if (spots.Count > 0)
             using (PerfTrace.Measure("glass.first-frame-wait")) LivePool.WaitFirstFrames(spots, 45);
         for (int i = 0; i < spots.Count; i++)
@@ -174,7 +177,12 @@ internal static class BackdropSample
                 Math.Min(s.Rect.Right, r.Right), Math.Min(s.Rect.Bottom, r.Bottom));
             // 只信任完整覆盖「窗口 ∩ 截取区」的裁片：WGC 会话的裁剪区在玻璃滑动/换区域后可能还没收到新帧，
             // 旧裁片只盖住一部分，剩下的会保留 FillDesktop 的桌面壁纸（2026-12-30 顶部透出黑壁纸就是它）。
-            if (LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out var cropRect, out var crop, out bool hasAlpha)
+            RECT cropRect;
+            byte[] crop;
+            bool hasAlpha, read;
+            using (PerfTrace.Measure("glass.crop-read"))
+                read = LivePool.TryReadCrop(s.Hwnd, s.Rect, r, out cropRect, out crop, out hasAlpha);
+            if (read
                 && cropRect.Left <= need.Left && cropRect.Top <= need.Top
                 && cropRect.Right >= need.Right && cropRect.Bottom >= need.Bottom)
             {
@@ -185,7 +193,7 @@ internal static class BackdropSample
             else
             {
                 GlassMonitor.Note($"WGC crop incomplete 0x{s.Hwnd:X} {s.Rect.Width}x{s.Rect.Height} need={need.Left},{need.Top},{need.Width}x{need.Height}, PrintWindow fallback");
-                PrintWindowPixels(s.Hwnd, s.Rect, r, pixels);
+                using (PerfTrace.Measure("glass.print-window")) PrintWindowPixels(s.Hwnd, s.Rect, r, pixels);
             }
         }
         TrimWinSurfaces();
