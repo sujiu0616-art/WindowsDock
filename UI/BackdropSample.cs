@@ -139,6 +139,23 @@ internal static class BackdropSample
         });
     }
 
+    /// <summary>Drop idle desktop copies without waiting for a capture on the UI thread.</summary>
+    internal static Task<long> ReleaseIdleCachesAsync(CancellationToken cancellation)
+    {
+        return Task.Run(() =>
+        {
+            lock (GrabLock)
+            {
+                if (cancellation.IsCancellationRequested || GlassMaterial.HasActiveMaterials) return 0L;
+                long bytes = DeskStrips.Sum(s => (long)s.Pixels.Length) + (long)_cacheW * _cacheH * 4;
+                DeskStrips.Clear();
+                ReleaseSurface();
+                if (bytes > 0) Log.Info($"Memory: hidden cleanup released {bytes} desktop cache bytes");
+                return bytes;
+            }
+        });
+    }
+
     static bool GrabWgc(RECT r, byte[] pixels)
     {
         int w = r.Width, hgt = r.Height;

@@ -48,12 +48,14 @@ internal static class BufferCache
     }
 
     /// <summary>闲置清理时把池里留着的数组全部放掉（下次用再现分配），让紧凑 GC 能一起归还。</summary>
-    public static void Trim()
+    public static int Trim()
     {
         lock (Gate)
         {
+            int released = _pooledBytes;
             Pool.Clear();
             _pooledBytes = 0;
+            return released;
         }
     }
 

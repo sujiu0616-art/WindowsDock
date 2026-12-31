@@ -62,7 +62,12 @@ internal sealed class GlassMaterial
     ProbeState _probe = new();
     bool _probing;
 
-    bool _active;
+    volatile bool _active;
+
+    internal static bool HasActiveMaterials
+    {
+        get { lock (All) return All.Any(m => m._active); }
+    }
     int _generation;
     bool _busy, _moving, _needCapture, _firstCopy;
     int _calm, _ownSeen, _failures;

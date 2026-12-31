@@ -358,6 +358,9 @@ internal sealed partial class DockWindow : Window
 
     /// <summary>启动台关闭后的单次延迟真清理计时器（只在关闭后启动，见 ScheduleIdleCleanup）。</summary>
     readonly DispatcherTimer _idleTrim = new();
+    readonly DispatcherTimer _hiddenTrim = new() { Interval = TimeSpan.FromSeconds(HiddenMemoryPolicy.DelaySeconds) };
+    CancellationTokenSource? _hiddenCleanup;
+    bool _hiddenCleanupDone;
     int _edgeDwell;
 
     // Sleep, lock, screen off: why the dock is paused (it runs again when none is left)
@@ -694,6 +697,26 @@ internal sealed partial class DockWindow : Window
             Log.Info($"Memory: idle cleanup released {released} warm icons, icon cache kept {kept}, library kept {libKept}; before: {Diagnostics.Resources()}");
             CompactInBackground();
         };
+        _hiddenTrim.Tick += (_, _) =>
+        {
+            _hiddenTrim.Stop();
+            if (!HiddenCleanupEligible())
+            {
+                CancelHiddenCleanup();
+                return;
+            }
+            _hiddenCleanupDone = true;
+            int icons = LaunchpadModel.ReleaseWarmIcons();
+            int kept = Icons.TrimMemory(48);
+            IconLibrary.Trim(Theme.IsDark);
+            int bytes = 0;
+            if (!GlassMaterial.HasActiveMaterials && _hiddenCleanup is { } cleanup)
+            {
+                bytes = BufferCache.Trim();
+                _ = BackdropSample.ReleaseIdleCachesAsync(cleanup.Token);
+            }
+            Log.Info($"Memory: hidden cleanup released {icons} warm icons, kept {kept} cached icons, dropped {bytes} pooled bytes; {Diagnostics.Resources()}");
+        };
         _settleTimer.Tick += (_, _) =>
         {
             // Monitors and Explorer settle a few seconds after waking up: look once more.
@@ -979,6 +1002,7 @@ internal sealed partial class DockWindow : Window
         _displayCheck.Stop();
         _shellGuard.Stop();
         _idleTrim.Stop();
+        CancelHiddenCleanup();
         _settleTimer.Stop();
         _diagTimer?.Stop();
         _diagTimer = null;
@@ -2088,6 +2112,7 @@ internal sealed partial class DockWindow : Window
         }
 
         UpdateFrame();
+        ObserveHiddenCleanup();
         // Shared top-edge stage: drive the island's downward yield from the same _hide spring that
         // moves the Dock, plus a short critically damped extra offset when a real hover label appears.
         UpdateMusicIslandDockYield();
@@ -4093,6 +4118,7 @@ internal sealed partial class DockWindow : Window
     {
         if (_hideRequested == hide) return;
         _hideRequested = hide;
+        if (!hide) CancelHiddenCleanup();
         Log.Info($"Dock hideReq={hide} ({reason}) t={Environment.TickCount64} hide={_hide:0.000} hovered={_hovered} hold={_islandHoldsDock} {IslandHoldProbeText()}");
         if (hide && DesktopOnly)
         {
@@ -4114,6 +4140,30 @@ internal sealed partial class DockWindow : Window
             }
         }
         EnsureAnimating();
+    }
+
+    bool HiddenCleanupEligible() => HiddenMemoryPolicy.Eligible(CanRetract, _hideRequested,
+        _hide >= 0.999 && _hideSpring.Target == 1, _launchpadOpen, _menuOpen, _dragging, _pauseReasons.Count > 0);
+
+    void ObserveHiddenCleanup()
+    {
+        if (!HiddenCleanupEligible())
+        {
+            if (_hiddenCleanup is not null) CancelHiddenCleanup();
+            return;
+        }
+        if (_hiddenCleanupDone || _hiddenTrim.IsEnabled) return;
+        _hiddenCleanup = new CancellationTokenSource();
+        _hiddenTrim.Start();
+    }
+
+    void CancelHiddenCleanup()
+    {
+        _hiddenTrim.Stop();
+        _hiddenCleanup?.Cancel();
+        _hiddenCleanup?.Dispose();
+        _hiddenCleanup = null;
+        _hiddenCleanupDone = false;
     }
 
     // ───────────────────────── Monitors ─────────────────────────
